@@ -70,7 +70,7 @@ jobs:
 
           shopt -s nullglob
           mod_files=("$MODS_DIR"/*.smod)
-          if ((${#mod_files[@]} == 0)); then
+          if [ ${#mod_files[@]} -eq 0 ]; then
             echo "No .smod files found in $MODS_DIR" >&2
             exit 1
           fi
@@ -126,20 +126,20 @@ EOF
 
             if cargo build --release --target aarch64-linux-android 2>&1 | tail -30; then
               so_files=(target/aarch64-linux-android/release/*.so)
-              if ((${#so_files[@]} > 0)); then
+              if [ ${#so_files[@]} -gt 0 ]; then
                 for so_file in "${so_files[@]}"; do
                   cp "$so_file" "$BUILD_DIR/${mod_name}-$(basename "$so_file")"
                 done
                 echo "SUCCESS: $mod_name"
-                ((success_count++))
+                success_count=$((success_count + 1))
               else
                 echo "FAILED: $mod_name (no .so files)" >&2
-                ((fail_count++))
+                fail_count=$((fail_count + 1))
                 failed_mods+=("$mod_name")
               fi
             else
               echo "FAILED: $mod_name (build error)" >&2
-              ((fail_count++))
+              fail_count=$((fail_count + 1))
               failed_mods+=("$mod_name")
             fi
 
@@ -151,14 +151,14 @@ EOF
           echo "=========================================="
           echo "Success: $success_count"
           echo "Failed: $fail_count"
-          if ((${#failed_mods[@]} > 0)); then
+          if [ ${#failed_mods[@]} -gt 0 ]; then
             echo "Failed mods:"
             printf '  - %s\n' "${failed_mods[@]}"
           fi
           echo "=========================================="
 
           # Don't fail the job if at least some mods built
-          if ((success_count == 0)); then
+          if [ "$success_count" -eq 0 ]; then
             echo "All mods failed to build" >&2
             exit 1
           fi
