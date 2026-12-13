@@ -1,0 +1,174 @@
+================================================================================
+PROMPT PARA AGENTE: Configurar Estação de Compilação de Mods Nativos
+Para Sunrise/Starling Build 8eb271b31629aa7941618596b70ca93fc576fcb5
+================================================================================
+
+OBJETIVO
+--------
+Configurar um ambiente de compilação funcional para compilar mods nativos
+(.smod) do Sunrise v0.9.1 (commit 8eb271b31629aa7941618596b70ca93fc576fcb5)
+para o build exato da preview APK Starling (applicationId:
+io.github.juanluci.starling.preview). Os mods devem ser compilados como
+bibliotecas nativas .so para a arquitetura ARM64 Android (aarch64-linux-android)
+e ficarem prontos para carregar no jogo.
+
+Os mods já estão pré-corrigidos e disponíveis no diretório `sunrise-native-mods/`
+deste repositório, cada um como um pacote .smod (ZIP) com:
+- `sunrise-mod.toml` contendo pin `sunrise = "8eb271b31629aa7941618596b70ca93fc576fcb5"`
+- Alvos corrigidos `sunrise_client::*` (não `horizon_client::*`)
+- Código-fonte Rust do mod
+
+O ambiente deve baixar o source do Sunrise exatamente neste commit, configurar
+o toolchain Rust + Android NDK, e compilar cada mod de forma independente.
+
+--------------------------------------------------------------------------------
+REQUISITOS DO SISTEMA (Linux x86_64 — CI runners, Docker, VMs, etc.)
+--------------------------------------------------------------------------------
+
+1. Git, wget, unzip, tar, make, cmake, clang
+2. Rust toolchain estável (via rustup) com target aarch64-linux-android
+3. Android NDK r27b (ou superior)
+4. Acesso à internet para baixar o source do Sunrise e dependências
+
+--------------------------------------------------------------------------------
+PASSO 1 - INSTALAR FERRAMENTAS
+--------------------------------------------------------------------------------
+
+# Dependências do sistema
+sudo apt-get update
+sudo apt-get install -y git wget unzip cmake make clang
+
+# Rust via rustup
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source $HOME/.cargo/env
+
+# Target Android
+rustup target add aarch64-linux-android
+
+--------------------------------------------------------------------------------
+PASSO 2 - ANDROID NDK
+--------------------------------------------------------------------------------
+
+mkdir -p ~/android-tools
+cd ~/android-tools
+
+wget -q https://dl.google.com/android/repository/android-ndk-r27b-linux.zip -O ndk.zip
+unzip -q ndk.zip
+
+export ANDROID_NDK_HOME="$HOME/android-tools/android-ndk-r27b"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
+
+# Persistir no ambiente (opcional)
+echo "export ANDROID_NDK_HOME=\$HOME/android-tools/android-ndk-r27b" >> ~/.bashrc
+echo "export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=\$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang" >> ~/.bashrc
+
+--------------------------------------------------------------------------------
+PASSO 3 - SOURCE DO SUNRISE (COMMIT EXATO OBRIGATÓRIO)
+--------------------------------------------------------------------------------
+
+mkdir -p ~/sunrise-source
+cd ~/sunrise-source
+
+SUNRISE_COMMIT="8eb271b31629aa7941618596b70ca93fc576fcb5"
+wget -q "https://github.com/starling-client/starling/archive/${SUNRISE_COMMIT}.tar.gz" -O sunrise.tar.gz
+tar -xzf sunrise.tar.gz --strip-components=1
+
+# Verificar commit correto
+git -C ~/sunrise-source log --oneline -1 2>/dev/null || echo "Source extraído (sem git, mas tarball do commit $SUNRISE_COMMIT)"
+
+O caminho do source será: ~/sunrise-source/
+
+--------------------------------------------------------------------------------
+PASSO 4 - COMPILAR CADA MOD
+--------------------------------------------------------------------------------
+
+MODS_DIR="$(pwd)/sunrise-native-mods"
+SUNRISE_SOURCE="$HOME/sunrise-source"
+NDK_HOME="$HOME/android-tools/android-ndk-r27b"
+BUILD_DIR="$(pwd)/mods-build"
+mkdir -p "$BUILD_DIR"
+
+for mod_file in "$MODS_DIR"/*.smod; do
+  [ -f "$mod_file" ] || continue
+  mod_name=$(basename "$mod_file" .smod)
+  echo "=============================="
+  echo "Compilando: $mod_name"
+  echo "=============================="
+
+  # Extrair .smod (é um ZIP)
+  mod_tmp=$(mktemp -d)
+  unzip -q "$mod_file" -d "$mod_tmp"
+  cp -r "$mod_tmp" "$BUILD_DIR/$mod_name"
+  rm -rf "$mod_tmp"
+
+  cd "$BUILD_DIR/$mod_name"
+
+  # Criar config do cargo para usar source local do Sunrise
+  mkdir -p .cargo
+  cat > .cargo/config.toml << EOF
+[source.crates-io]
+replace-with = "sunrise-local"
+
+[source.sunrise-local]
+directory = "${SUNRISE_SOURCE}"
+
+[target.aarch64-linux-android]
+linker = "${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
+EOF
+
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
+
+  # Compilar
+  cargo build --release --target aarch64-linux-android 2>&1 | tail -20
+
+  # Coletar .so
+  if ls target/aarch64-linux-android/release/*.so 1> /dev/null 2>&1; then
+    cp target/aarch64-linux-android/release/*.so "$BUILD_DIR/${mod_name}.so"
+    echo "✓ $mod_name compilado com sucesso"
+  else
+    echo "✗ $mod_name FALHOU - nenhum .so encontrado"
+    ls target/aarch64-linux-android/release/ 2>/dev/null || echo "  (diretório de release não existe)"
+  fi
+
+  cd "$BUILD_DIR"
+done
+
+echo "=========================================="
+echo "Resumo:"
+echo "Mods compilados: $(ls -1 "$BUILD_DIR"/*.so 2>/dev/null | wc -l)"
+ls -la "$BUILD_DIR"/*.so 2>/dev/null || echo "Nenhum .so gerado"
+echo "=========================================="
+
+--------------------------------------------------------------------------------
+PASSO 5 - INSTALAÇÃO NO DISPOSITIVO ANDROID (opcional)
+--------------------------------------------------------------------------------
+
+Copiar os .so gerados para o dispositivo Android em:
+/storage/emulation/0/StarlingPreview/sunrise-native-mods/
+
+Reiniciar o jogo para carregar os mods.
+
+--------------------------------------------------------------------------------
+NOTAS IMPORTANTES
+--------------------------------------------------------------------------------
+
+- BUILD ID: 8eb271b31629aa7941618596b70ca93fc576fcb5 (Sunrise v0.9.1)
+- Arquitetura: aarch64-linux-android (ARM64)
+- Formato: .smod é um ZIP contendo sunrise-mod.toml + src/
+- Cada mod é independente e deve ser compilado separadamente
+- Mods WASM (refined_storage_horizon) já foram removidos - não compilam neste build
+- O source do Sunrise é usado como cargo path replacement (crates-io -> sunrise-local)
+- O .so resultante deve ser nomeado com o prefixo lib (ex: lib<mod_name>.so)
+- Cargo.lock pode conter [[package]][[package]] corrompido - remover linhas duplicadas se ocorrer
+
+--------------------------------------------------------------------------------
+EXEMPLO DE MOD COMPILADO COM SUCESSO
+--------------------------------------------------------------------------------
+
+Mod: minimap.smod
+Saída: mods-build/minimap.so
+Status: ✓ Compilado para aarch64-linux-android, pin 8eb271b3, target sunrise_client::minimap
+
+================================================================================
+FIM DO PROMPT
+================================================================================

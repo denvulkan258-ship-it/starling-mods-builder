@@ -1,0 +1,80 @@
+name: Build Native Mods
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-mods:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust + Android NDK
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wget unzip cmake make clang
+          wget -q https://dl.google.com/android/repository/android-ndk-r27b-linux.zip -O /tmp/ndk.zip
+          unzip -q /tmp/ndk.zip -d /tmp/
+          echo "ANDROID_NDK_HOME=/tmp/android-ndk-r27b" >> $GITHUB_ENV
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android
+
+      - name: Download Sunrise source
+        run: |
+          wget -q https://github.com/starling-client/starling/archive/8eb271b31629aa7941618596b70ca93fc576fcb5.tar.gz -O /tmp/sunrise.tar.gz
+          mkdir -p /tmp/sunrise && tar -xzf /tmp/sunrise.tar.gz -C /tmp/sunrise --strip-components=1
+          echo "SUNRISE_SOURCE=/tmp/sunrise" >> $GITHUB_ENV
+
+      - name: Build all mods
+        run: |
+          MODS_DIR="sunrise-native-mods"
+          SUNRISE_SOURCE="${{ env.SUNRISE_SOURCE }}"
+          NDK_HOME="/tmp/android-ndk-r27b"
+          BUILD_DIR="/tmp/mods-build"
+          rm -rf "$BUILD_DIR"; mkdir -p "$BUILD_DIR"
+
+          for mod_file in "$MODS_DIR"/*.smod; do
+            [ -f "$mod_file" ] || continue
+            mod_name=$(basename "$mod_file" .smod)
+            echo "Building $mod_name..."
+
+            mod_tmp=$(mktemp -d)
+            unzip -q "$mod_file" -d "$mod_tmp"
+            cp -r "$mod_tmp" "$BUILD_DIR/$mod_name"
+            rm -rf "$mod_tmp"
+            cd "$BUILD_DIR/$mod_name"
+
+            cat > .cargo/config.toml << EOF
+[source.crates-io]
+replace-with = "sunrise-local"
+[source.sunrise-local]
+directory = "${SUNRISE_SOURCE}"
+[target.aarch64-linux-android]
+linker = "${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
+EOF
+
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
+
+            cargo build --release --target aarch64-linux-android 2>&1 | tail -20
+
+            if ls target/aarch64-linux-android/release/*.so 1> /dev/null 2>&1; then
+              cp target/aarch64-linux-android/release/*.so "$BUILD_DIR/${mod_name}.so" 2>/dev/null
+              echo "✓ $mod_name built"
+            else
+              echo "✗ $mod_name failed"
+            fi
+            cd /github/workspace
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-mods-8eb271b3
+          path: /tmp/mods-build/*.so
+          retention-days: 7
