@@ -78,13 +78,28 @@ jobs:
             if [ ! -d ".sunrise/sdk/api/crates/sunrise-mod-api" ]; then
               mkdir -p .sunrise/sdk/api/crates
               cp -r "$SUNRISE_SOURCE/crates/sunrise-mod-api" .sunrise/sdk/api/crates/sunrise-mod-api
+              if [ -f ".sunrise/sdk/api/crates/sunrise-mod-api/Cargo.toml" ]; then
+                sed -i 's/edition\.workspace = true/edition = "2021"/' .sunrise/sdk/api/crates/sunrise-mod-api/Cargo.toml
+              fi
+              echo "[workspace]" > .sunrise/sdk/api/crates/Cargo.toml
+              echo "members = [\"sunrise-mod-api\"]" >> .sunrise/sdk/api/crates/Cargo.toml
+              echo "" >> .sunrise/sdk/api/crates/Cargo.toml
+              echo "[workspace.package]" >> .sunrise/sdk/api/crates/Cargo.toml
+              echo "edition = \"2021\"" >> .sunrise/sdk/api/crates/Cargo.toml
             fi
             if [ ! -d ".horizon/sdk/api/crates/horizon-mod-api" ]; then
               mkdir -p .horizon/sdk/api/crates
               cp -r "$SUNRISE_SOURCE/crates/sunrise-mod-api" .horizon/sdk/api/crates/horizon-mod-api
               if [ -f ".horizon/sdk/api/crates/horizon-mod-api/Cargo.toml" ]; then
                 sed -i 's/^name = "sunrise-mod-api"/name = "horizon-mod-api"/' .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
+                sed -i 's/edition\.workspace = true/edition = "2021"/' .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
               fi
+              # Create workspace root to satisfy workspace inheritance
+              echo "[workspace]" > .horizon/sdk/api/crates/Cargo.toml
+              echo "members = [\"horizon-mod-api\"]" >> .horizon/sdk/api/crates/Cargo.toml
+              echo "" >> .horizon/sdk/api/crates/Cargo.toml
+              echo "[workspace.package]" >> .horizon/sdk/api/crates/Cargo.toml
+              echo "edition = \"2021\"" >> .horizon/sdk/api/crates/Cargo.toml
             fi
             mkdir -p .cargo
             echo "[source.crates-io]" > .cargo/config.toml
