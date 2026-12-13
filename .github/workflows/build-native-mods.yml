@@ -8,7 +8,7 @@ on:
 jobs:
   build-mods:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
@@ -18,7 +18,7 @@ jobs:
           sudo apt-get install -y -qq wget unzip cmake make clang
           wget -q https://dl.google.com/android/repository/android-ndk-r27b-linux.zip -O /tmp/ndk.zip
           unzip -q /tmp/ndk.zip -d /tmp/
-          echo "ANDROID_NDK_HOME=/tmp/android-ndk-r27b" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=/tmp/android-ndk-r27b" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -28,53 +28,146 @@ jobs:
 
       - name: Download Sunrise source
         run: |
-          wget -q https://github.com/starling-client/starling/archive/8eb271b31629aa7941618596b70ca93fc576fcb5.tar.gz -O /tmp/sunrise.tar.gz
-          mkdir -p /tmp/sunrise && tar -xzf /tmp/sunrise.tar.gz -C /tmp/sunrise --strip-components=1
-          echo "SUNRISE_SOURCE=/tmp/sunrise" >> $GITHUB_ENV
+          git clone --depth 1 https://github.com/starling-client/starling.git /tmp/sunrise
+          cd /tmp/sunrise
+          git fetch --depth 1 origin 8eb271b31629aa7941618596b70ca93fc576fcb5
+          git checkout 8eb271b31629aa7941618596b70ca93fc576fcb5
+          echo "SUNRISE_SOURCE=/tmp/sunrise" >> "$GITHUB_ENV"
+
+      - name: Prepare Sunrise source for cargo
+        run: |
+          SUNRISE_SOURCE="/tmp/sunrise"
+          # Remove directories without .cargo-checksum.json (xtask, etc.)
+          for dir in "$SUNRISE_SOURCE"/*/; do
+            if [ -d "$dir" ] && [ ! -f "$dir/.cargo-checksum.json" ]; then
+              # Check if it's a crate (has Cargo.toml)
+              if [ -f "$dir/Cargo.toml" ]; then
+                # Create a minimal checksum file
+                echo '{"files":{},"package":null}' > "$dir/.cargo-checksum.json"
+                echo "Created checksum for $(basename "$dir")"
+              fi
+            fi
+          done
+          # Also handle crates/ subdirectory
+          for dir in "$SUNRISE_SOURCE"/crates/*/; do
+            if [ -d "$dir" ] && [ ! -f "$dir/.cargo-checksum.json" ]; then
+              if [ -f "$dir/Cargo.toml" ]; then
+                echo '{"files":{},"package":null}' > "$dir/.cargo-checksum.json"
+                echo "Created checksum for crates/$(basename "$dir")"
+              fi
+            fi
+          done
 
       - name: Build all mods
         run: |
-          MODS_DIR="sunrise-native-mods"
-          SUNRISE_SOURCE="${{ env.SUNRISE_SOURCE }}"
+          set -o pipefail
+          MODS_DIR="$GITHUB_WORKSPACE/sunrise-native-mods"
+          SUNRISE_SOURCE="/tmp/sunrise"
           NDK_HOME="/tmp/android-ndk-r27b"
           BUILD_DIR="/tmp/mods-build"
-          rm -rf "$BUILD_DIR"; mkdir -p "$BUILD_DIR"
+          rm -rf "$BUILD_DIR"
+          mkdir -p "$BUILD_DIR"
 
-          for mod_file in "$MODS_DIR"/*.smod; do
-            [ -f "$mod_file" ] || continue
+          shopt -s nullglob
+          mod_files=("$MODS_DIR"/*.smod)
+          if ((${#mod_files[@]} == 0)); then
+            echo "No .smod files found in $MODS_DIR" >&2
+            exit 1
+          fi
+
+          success_count=0
+          fail_count=0
+          failed_mods=()
+
+          for mod_file in "${mod_files[@]}"; do
             mod_name=$(basename "$mod_file" .smod)
+            echo "=========================================="
             echo "Building $mod_name..."
+            echo "=========================================="
 
             mod_tmp=$(mktemp -d)
             unzip -q "$mod_file" -d "$mod_tmp"
-            cp -r "$mod_tmp" "$BUILD_DIR/$mod_name"
+            mkdir -p "$BUILD_DIR/$mod_name"
+            cp -r "$mod_tmp"/. "$BUILD_DIR/$mod_name/"
             rm -rf "$mod_tmp"
             cd "$BUILD_DIR/$mod_name"
 
+            # Create .sunrise SDK directory structure if needed
+            if [ ! -d ".sunrise/sdk/api/crates/sunrise-mod-api" ]; then
+              mkdir -p .sunrise/sdk/api/crates
+              cp -r "$SUNRISE_SOURCE/crates/sunrise-mod-api" .sunrise/sdk/api/crates/sunrise-mod-api
+            fi
+
+            # Create .horizon SDK directory as alias for mods that reference horizon-mod-api
+            if [ ! -d ".horizon/sdk/api/crates/horizon-mod-api" ]; then
+              mkdir -p .horizon/sdk/api/crates
+              # Copy sunrise-mod-api as horizon-mod-api (they have the same API surface)
+              cp -r "$SUNRISE_SOURCE/crates/sunrise-mod-api" .horizon/sdk/api/crates/horizon-mod-api
+              # Patch the copied crate's Cargo.toml to rename it
+              if [ -f ".horizon/sdk/api/crates/horizon-mod-api/Cargo.toml" ]; then
+                sed -i 's/^name = "sunrise-mod-api"/name = "horizon-mod-api"/' .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
+              fi
+            fi
+
+            # Create .cargo/config.toml
+            mkdir -p .cargo
             cat > .cargo/config.toml << EOF
 [source.crates-io]
 replace-with = "sunrise-local"
+
 [source.sunrise-local]
 directory = "${SUNRISE_SOURCE}"
+
 [target.aarch64-linux-android]
 linker = "${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
 EOF
 
             export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
 
-            cargo build --release --target aarch64-linux-android 2>&1 | tail -20
-
-            if ls target/aarch64-linux-android/release/*.so 1> /dev/null 2>&1; then
-              cp target/aarch64-linux-android/release/*.so "$BUILD_DIR/${mod_name}.so" 2>/dev/null
-              echo "✓ $mod_name built"
+            if cargo build --release --target aarch64-linux-android 2>&1 | tail -30; then
+              so_files=(target/aarch64-linux-android/release/*.so)
+              if ((${#so_files[@]} > 0)); then
+                for so_file in "${so_files[@]}"; do
+                  cp "$so_file" "$BUILD_DIR/${mod_name}-$(basename "$so_file")"
+                done
+                echo "SUCCESS: $mod_name"
+                ((success_count++))
+              else
+                echo "FAILED: $mod_name (no .so files)" >&2
+                ((fail_count++))
+                failed_mods+=("$mod_name")
+              fi
             else
-              echo "✗ $mod_name failed"
+              echo "FAILED: $mod_name (build error)" >&2
+              ((fail_count++))
+              failed_mods+=("$mod_name")
             fi
-            cd /github/workspace
+
+            cd "$GITHUB_WORKSPACE"
           done
 
-      - uses: actions/upload-artifact@v4
+          echo "=========================================="
+          echo "BUILD SUMMARY"
+          echo "=========================================="
+          echo "Success: $success_count"
+          echo "Failed: $fail_count"
+          if ((${#failed_mods[@]} > 0)); then
+            echo "Failed mods:"
+            printf '  - %s\n' "${failed_mods[@]}"
+          fi
+          echo "=========================================="
+
+          # Don't fail the job if at least some mods built
+          if ((success_count == 0)); then
+            echo "All mods failed to build" >&2
+            exit 1
+          fi
+
+      - name: Upload native mods
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: native-mods-8eb271b3
           path: /tmp/mods-build/*.so
+          if-no-files-found: warn
           retention-days: 7
