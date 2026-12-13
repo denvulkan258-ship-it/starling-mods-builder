@@ -75,36 +75,49 @@ jobs:
             cp -r "$mod_tmp"/. "$BUILD_DIR/$mod_name/"
             rm -rf "$mod_tmp"
             cd "$BUILD_DIR/$mod_name"
-            if [ ! -d ".sunrise/sdk/api/crates/sunrise-mod-api" ]; then
-              mkdir -p .sunrise/sdk/api/crates
-              cp -r "$SUNRISE_SOURCE/crates/sunrise-mod-api" .sunrise/sdk/api/crates/sunrise-mod-api
-              if [ -f ".sunrise/sdk/api/crates/sunrise-mod-api/Cargo.toml" ]; then
-                sed -i 's/edition\.workspace = true/edition = "2021"/' .sunrise/sdk/api/crates/sunrise-mod-api/Cargo.toml
-              fi
-              echo "[workspace]" > .sunrise/sdk/api/crates/Cargo.toml
-              echo "members = [\"sunrise-mod-api\"]" >> .sunrise/sdk/api/crates/Cargo.toml
-              echo "" >> .sunrise/sdk/api/crates/Cargo.toml
-              echo "[workspace.package]" >> .sunrise/sdk/api/crates/Cargo.toml
-              echo "edition = \"2021\"" >> .sunrise/sdk/api/crates/Cargo.toml
-              echo "license = \"MIT\"" >> .sunrise/sdk/api/crates/Cargo.toml
-              echo "version = \"0.1.0\"" >> .sunrise/sdk/api/crates/Cargo.toml
-            fi
-            if [ ! -d ".horizon/sdk/api/crates/horizon-mod-api" ]; then
-              mkdir -p .horizon/sdk/api/crates
-              cp -r "$SUNRISE_SOURCE/crates/sunrise-mod-api" .horizon/sdk/api/crates/horizon-mod-api
-              if [ -f ".horizon/sdk/api/crates/horizon-mod-api/Cargo.toml" ]; then
-                sed -i 's/^name = "sunrise-mod-api"/name = "horizon-mod-api"/' .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
-                sed -i 's/edition\.workspace = true/edition = "2021"/' .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
-              fi
-              # Create workspace root to satisfy workspace inheritance
-              echo "[workspace]" > .horizon/sdk/api/crates/Cargo.toml
-              echo "members = [\"horizon-mod-api\"]" >> .horizon/sdk/api/crates/Cargo.toml
-              echo "" >> .horizon/sdk/api/crates/Cargo.toml
-              echo "[workspace.package]" >> .horizon/sdk/api/crates/Cargo.toml
-              echo "edition = \"2021\"" >> .horizon/sdk/api/crates/Cargo.toml
-              echo "license = \"MIT\"" >> .horizon/sdk/api/crates/Cargo.toml
-              echo "version = \"0.1.0\"" >> .horizon/sdk/api/crates/Cargo.toml
-            fi
+            # Rebuild the SDK workspaces every time because some .smod archives
+            # contain stale SDK copies with incomplete workspace manifests.
+            rm -rf .sunrise/sdk/api/crates
+            mkdir -p .sunrise/sdk/api/crates
+            cp -r "$SUNRISE_SOURCE/crates"/. .sunrise/sdk/api/crates/
+            cat > .sunrise/sdk/api/crates/Cargo.toml <<'EOF'
+[workspace]
+members = ["*"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "PolyForm-Shield-1.0.0"
+rust-version = "1.95"
+
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+needless_range_loop = "allow"
+large_enum_variant = "allow"
+EOF
+
+            rm -rf .horizon/sdk/api/crates
+            mkdir -p .horizon/sdk/api/crates
+            cp -r "$SUNRISE_SOURCE/crates"/. .horizon/sdk/api/crates/
+            mv .horizon/sdk/api/crates/sunrise-mod-api .horizon/sdk/api/crates/horizon-mod-api
+            sed -i 's/^name = "sunrise-mod-api"/name = "horizon-mod-api"/' .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
+            cat > .horizon/sdk/api/crates/Cargo.toml <<'EOF'
+[workspace]
+members = ["*"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "PolyForm-Shield-1.0.0"
+rust-version = "1.95"
+
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+needless_range_loop = "allow"
+large_enum_variant = "allow"
+EOF
             mkdir -p .cargo
             echo "[source.crates-io]" > .cargo/config.toml
             echo "replace-with = \"sunrise-local\"" >> .cargo/config.toml
