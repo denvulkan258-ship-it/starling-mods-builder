@@ -86,6 +86,8 @@ jobs:
               echo "" >> .sunrise/sdk/api/crates/Cargo.toml
               echo "[workspace.package]" >> .sunrise/sdk/api/crates/Cargo.toml
               echo "edition = \"2021\"" >> .sunrise/sdk/api/crates/Cargo.toml
+              echo "license = \"MIT\"" >> .sunrise/sdk/api/crates/Cargo.toml
+              echo "version = \"0.1.0\"" >> .sunrise/sdk/api/crates/Cargo.toml
             fi
             if [ ! -d ".horizon/sdk/api/crates/horizon-mod-api" ]; then
               mkdir -p .horizon/sdk/api/crates
@@ -100,6 +102,8 @@ jobs:
               echo "" >> .horizon/sdk/api/crates/Cargo.toml
               echo "[workspace.package]" >> .horizon/sdk/api/crates/Cargo.toml
               echo "edition = \"2021\"" >> .horizon/sdk/api/crates/Cargo.toml
+              echo "license = \"MIT\"" >> .horizon/sdk/api/crates/Cargo.toml
+              echo "version = \"0.1.0\"" >> .horizon/sdk/api/crates/Cargo.toml
             fi
             mkdir -p .cargo
             echo "[source.crates-io]" > .cargo/config.toml
