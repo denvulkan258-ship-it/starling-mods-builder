@@ -80,44 +80,40 @@ jobs:
             rm -rf .sunrise/sdk/api/crates
             mkdir -p .sunrise/sdk/api/crates
             cp -r "$SUNRISE_SOURCE/crates"/. .sunrise/sdk/api/crates/
-            cat > .sunrise/sdk/api/crates/Cargo.toml <<'EOF'
-[workspace]
-members = ["*"]
-resolver = "2"
-
-[workspace.package]
-edition = "2024"
-license = "PolyForm-Shield-1.0.0"
-rust-version = "1.95"
-
-[workspace.lints.clippy]
-too_many_arguments = "allow"
-type_complexity = "allow"
-needless_range_loop = "allow"
-large_enum_variant = "allow"
-EOF
+            echo '[workspace]' > .sunrise/sdk/api/crates/Cargo.toml
+            echo 'members = ["*"]' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo 'resolver = "2"' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo '' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo '[workspace.package]' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo 'edition = "2024"' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo 'license = "PolyForm-Shield-1.0.0"' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo 'rust-version = "1.95"' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo '' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo '[workspace.lints.clippy]' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo 'too_many_arguments = "allow"' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo 'type_complexity = "allow"' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo 'needless_range_loop = "allow"' >> .sunrise/sdk/api/crates/Cargo.toml
+            echo 'large_enum_variant = "allow"' >> .sunrise/sdk/api/crates/Cargo.toml
 
             rm -rf .horizon/sdk/api/crates
             mkdir -p .horizon/sdk/api/crates
             cp -r "$SUNRISE_SOURCE/crates"/. .horizon/sdk/api/crates/
             mv .horizon/sdk/api/crates/sunrise-mod-api .horizon/sdk/api/crates/horizon-mod-api
             sed -i 's/^name = "sunrise-mod-api"/name = "horizon-mod-api"/' .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
-            cat > .horizon/sdk/api/crates/Cargo.toml <<'EOF'
-[workspace]
-members = ["*"]
-resolver = "2"
-
-[workspace.package]
-edition = "2024"
-license = "PolyForm-Shield-1.0.0"
-rust-version = "1.95"
-
-[workspace.lints.clippy]
-too_many_arguments = "allow"
-type_complexity = "allow"
-needless_range_loop = "allow"
-large_enum_variant = "allow"
-EOF
+            echo '[workspace]' > .horizon/sdk/api/crates/Cargo.toml
+            echo 'members = ["*"]' >> .horizon/sdk/api/crates/Cargo.toml
+            echo 'resolver = "2"' >> .horizon/sdk/api/crates/Cargo.toml
+            echo '' >> .horizon/sdk/api/crates/Cargo.toml
+            echo '[workspace.package]' >> .horizon/sdk/api/crates/Cargo.toml
+            echo 'edition = "2024"' >> .horizon/sdk/api/crates/Cargo.toml
+            echo 'license = "PolyForm-Shield-1.0.0"' >> .horizon/sdk/api/crates/Cargo.toml
+            echo 'rust-version = "1.95"' >> .horizon/sdk/api/crates/Cargo.toml
+            echo '' >> .horizon/sdk/api/crates/Cargo.toml
+            echo '[workspace.lints.clippy]' >> .horizon/sdk/api/crates/Cargo.toml
+            echo 'too_many_arguments = "allow"' >> .horizon/sdk/api/crates/Cargo.toml
+            echo 'type_complexity = "allow"' >> .horizon/sdk/api/crates/Cargo.toml
+            echo 'needless_range_loop = "allow"' >> .horizon/sdk/api/crates/Cargo.toml
+            echo 'large_enum_variant = "allow"' >> .horizon/sdk/api/crates/Cargo.toml
             mkdir -p .cargo
             echo "[source.crates-io]" > .cargo/config.toml
             echo "replace-with = \"sunrise-local\"" >> .cargo/config.toml
