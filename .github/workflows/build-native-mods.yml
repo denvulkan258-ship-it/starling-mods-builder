@@ -80,6 +80,8 @@ jobs:
             rm -rf .sunrise/sdk/api/crates
             mkdir -p .sunrise/sdk/api/crates
             cp -r "$SUNRISE_SOURCE/crates"/. .sunrise/sdk/api/crates/
+            rm -rf .sunrise/sdk/api/tools
+            cp -r "$SUNRISE_SOURCE/tools" .sunrise/sdk/api/
             echo '[workspace]' > .sunrise/sdk/api/crates/Cargo.toml
             echo 'members = ["*"]' >> .sunrise/sdk/api/crates/Cargo.toml
             echo 'resolver = "2"' >> .sunrise/sdk/api/crates/Cargo.toml
@@ -98,8 +100,10 @@ jobs:
             rm -rf .horizon/sdk/api/crates
             mkdir -p .horizon/sdk/api/crates
             cp -r "$SUNRISE_SOURCE/crates"/. .horizon/sdk/api/crates/
-            mv .horizon/sdk/api/crates/sunrise-mod-api .horizon/sdk/api/crates/horizon-mod-api
+            cp -r .horizon/sdk/api/crates/sunrise-mod-api .horizon/sdk/api/crates/horizon-mod-api
             sed -i 's/^name = "sunrise-mod-api"/name = "horizon-mod-api"/' .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
+            rm -rf .horizon/sdk/api/tools
+            cp -r "$SUNRISE_SOURCE/tools" .horizon/sdk/api/
             echo '[workspace]' > .horizon/sdk/api/crates/Cargo.toml
             echo 'members = ["*"]' >> .horizon/sdk/api/crates/Cargo.toml
             echo 'resolver = "2"' >> .horizon/sdk/api/crates/Cargo.toml
