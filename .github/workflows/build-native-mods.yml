@@ -34,27 +34,17 @@ jobs:
           git checkout 8eb271b31629aa7941618596b70ca93fc576fcb5
           echo "SUNRISE_SOURCE=/tmp/sunrise" >> "$GITHUB_ENV"
 
-      - name: Prepare Sunrise source for cargo
+      - name: Prepare Sunrise source
         run: |
           SUNRISE_SOURCE="/tmp/sunrise"
-          # Remove directories without .cargo-checksum.json (xtask, etc.)
           for dir in "$SUNRISE_SOURCE"/*/; do
-            if [ -d "$dir" ] && [ ! -f "$dir/.cargo-checksum.json" ]; then
-              # Check if it's a crate (has Cargo.toml)
-              if [ -f "$dir/Cargo.toml" ]; then
-                # Create a minimal checksum file
-                echo '{"files":{},"package":null}' > "$dir/.cargo-checksum.json"
-                echo "Created checksum for $(basename "$dir")"
-              fi
+            if [ -d "$dir" ] && [ ! -f "$dir/.cargo-checksum.json" ] && [ -f "$dir/Cargo.toml" ]; then
+              echo '{"files":{},"package":null}' > "$dir/.cargo-checksum.json"
             fi
           done
-          # Also handle crates/ subdirectory
           for dir in "$SUNRISE_SOURCE"/crates/*/; do
-            if [ -d "$dir" ] && [ ! -f "$dir/.cargo-checksum.json" ]; then
-              if [ -f "$dir/Cargo.toml" ]; then
-                echo '{"files":{},"package":null}' > "$dir/.cargo-checksum.json"
-                echo "Created checksum for crates/$(basename "$dir")"
-              fi
+            if [ -d "$dir" ] && [ ! -f "$dir/.cargo-checksum.json" ] && [ -f "$dir/Cargo.toml" ]; then
+              echo '{"files":{},"package":null}' > "$dir/.cargo-checksum.json"
             fi
           done
 
@@ -67,63 +57,45 @@ jobs:
           BUILD_DIR="/tmp/mods-build"
           rm -rf "$BUILD_DIR"
           mkdir -p "$BUILD_DIR"
-
           shopt -s nullglob
           mod_files=("$MODS_DIR"/*.smod)
           if [ ${#mod_files[@]} -eq 0 ]; then
-            echo "No .smod files found in $MODS_DIR" >&2
+            echo "No .smod files found" >&2
             exit 1
           fi
-
           success_count=0
           fail_count=0
           failed_mods=()
-
           for mod_file in "${mod_files[@]}"; do
             mod_name=$(basename "$mod_file" .smod)
-            echo "=========================================="
             echo "Building $mod_name..."
-            echo "=========================================="
-
             mod_tmp=$(mktemp -d)
             unzip -q "$mod_file" -d "$mod_tmp"
             mkdir -p "$BUILD_DIR/$mod_name"
             cp -r "$mod_tmp"/. "$BUILD_DIR/$mod_name/"
             rm -rf "$mod_tmp"
             cd "$BUILD_DIR/$mod_name"
-
-            # Create .sunrise SDK directory structure if needed
             if [ ! -d ".sunrise/sdk/api/crates/sunrise-mod-api" ]; then
               mkdir -p .sunrise/sdk/api/crates
               cp -r "$SUNRISE_SOURCE/crates/sunrise-mod-api" .sunrise/sdk/api/crates/sunrise-mod-api
             fi
-
-            # Create .horizon SDK directory as alias for mods that reference horizon-mod-api
             if [ ! -d ".horizon/sdk/api/crates/horizon-mod-api" ]; then
               mkdir -p .horizon/sdk/api/crates
-              # Copy sunrise-mod-api as horizon-mod-api (they have the same API surface)
               cp -r "$SUNRISE_SOURCE/crates/sunrise-mod-api" .horizon/sdk/api/crates/horizon-mod-api
-              # Patch the copied crate's Cargo.toml to rename it
               if [ -f ".horizon/sdk/api/crates/horizon-mod-api/Cargo.toml" ]; then
                 sed -i 's/^name = "sunrise-mod-api"/name = "horizon-mod-api"/' .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
               fi
             fi
-
-            # Create .cargo/config.toml
             mkdir -p .cargo
-            cat > .cargo/config.toml << EOF
-[source.crates-io]
-replace-with = "sunrise-local"
-
-[source.sunrise-local]
-directory = "${SUNRISE_SOURCE}"
-
-[target.aarch64-linux-android]
-linker = "${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
-EOF
-
-            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
-
+            echo "[source.crates-io]" > .cargo/config.toml
+            echo "replace-with = \"sunrise-local\"" >> .cargo/config.toml
+            echo "" >> .cargo/config.toml
+            echo "[source.sunrise-local]" >> .cargo/config.toml
+            echo "directory = \"$SUNRISE_SOURCE\"" >> .cargo/config.toml
+            echo "" >> .cargo/config.toml
+            echo "[target.aarch64-linux-android]" >> .cargo/config.toml
+            echo "linker = \"$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang\"" >> .cargo/config.toml
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
             if cargo build --release --target aarch64-linux-android 2>&1 | tail -30; then
               so_files=(target/aarch64-linux-android/release/*.so)
               if [ ${#so_files[@]} -gt 0 ]; then
@@ -133,7 +105,7 @@ EOF
                 echo "SUCCESS: $mod_name"
                 success_count=$((success_count + 1))
               else
-                echo "FAILED: $mod_name (no .so files)" >&2
+                echo "FAILED: $mod_name (no .so)" >&2
                 fail_count=$((fail_count + 1))
                 failed_mods+=("$mod_name")
               fi
@@ -142,24 +114,15 @@ EOF
               fail_count=$((fail_count + 1))
               failed_mods+=("$mod_name")
             fi
-
             cd "$GITHUB_WORKSPACE"
           done
-
-          echo "=========================================="
-          echo "BUILD SUMMARY"
-          echo "=========================================="
-          echo "Success: $success_count"
-          echo "Failed: $fail_count"
+          echo "SUMMARY: Success=$success_count Failed=$fail_count"
           if [ ${#failed_mods[@]} -gt 0 ]; then
             echo "Failed mods:"
             printf '  - %s\n' "${failed_mods[@]}"
           fi
-          echo "=========================================="
-
-          # Don't fail the job if at least some mods built
           if [ "$success_count" -eq 0 ]; then
-            echo "All mods failed to build" >&2
+            echo "All mods failed" >&2
             exit 1
           fi
 
