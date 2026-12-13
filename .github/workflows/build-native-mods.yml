@@ -115,12 +115,6 @@ jobs:
             echo 'needless_range_loop = "allow"' >> .horizon/sdk/api/crates/Cargo.toml
             echo 'large_enum_variant = "allow"' >> .horizon/sdk/api/crates/Cargo.toml
             mkdir -p .cargo
-            echo "[source.crates-io]" > .cargo/config.toml
-            echo "replace-with = \"sunrise-local\"" >> .cargo/config.toml
-            echo "" >> .cargo/config.toml
-            echo "[source.sunrise-local]" >> .cargo/config.toml
-            echo "directory = \"$SUNRISE_SOURCE\"" >> .cargo/config.toml
-            echo "" >> .cargo/config.toml
             echo "[target.aarch64-linux-android]" >> .cargo/config.toml
             echo "linker = \"$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang\"" >> .cargo/config.toml
             export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
