@@ -3,6 +3,9 @@ name: Build Native Mods
 on:
   push:
     branches: [main]
+    paths:
+      - "sunrise-native-mods/*.smod"
+      - ".github/workflows/build-native-mods.yml"
   workflow_dispatch:
 
 jobs:
@@ -25,6 +28,22 @@ jobs:
         with:
           toolchain: stable
           targets: aarch64-linux-android
+
+      - name: Compute Cargo cache key
+        id: cargo_cache_key
+        run: echo "rustc=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Cargo build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/sunrise-native-cargo-target/release
+            /tmp/sunrise-native-cargo-target/aarch64-linux-android/release
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: sunrise-native-${{ runner.os }}-android-r27b-${{ steps.cargo_cache_key.outputs.rustc }}-8eb271b3-${{ hashFiles('sunrise-native-mods/*.smod') }}
+          restore-keys: |
+            sunrise-native-${{ runner.os }}-android-r27b-${{ steps.cargo_cache_key.outputs.rustc }}-8eb271b3-
 
       - name: Download Sunrise source
         run: |
@@ -55,8 +74,9 @@ jobs:
           SUNRISE_SOURCE="/tmp/sunrise"
           NDK_HOME="/tmp/android-ndk-r27b"
           BUILD_DIR="/tmp/mods-build"
+          export CARGO_TARGET_DIR="/tmp/sunrise-native-cargo-target"
           rm -rf "$BUILD_DIR"
-          mkdir -p "$BUILD_DIR"
+          mkdir -p "$BUILD_DIR" "$CARGO_TARGET_DIR"
           shopt -s nullglob
           mod_files=("$MODS_DIR"/*.smod)
           if [ ${#mod_files[@]} -eq 0 ]; then
@@ -66,58 +86,69 @@ jobs:
           success_count=0
           fail_count=0
           failed_mods=()
+
+          SHARED_SUNRISE_API="$BUILD_DIR/.shared-sdk/sunrise/sdk/api"
+          SHARED_HORIZON_API="$BUILD_DIR/.shared-sdk/horizon/sdk/api"
+          mkdir -p "$SHARED_SUNRISE_API/crates" "$SHARED_HORIZON_API/crates"
+          cp -r "$SUNRISE_SOURCE/crates"/. "$SHARED_SUNRISE_API/crates/"
+          cp -r "$SUNRISE_SOURCE/crates"/. "$SHARED_HORIZON_API/crates/"
+          cp -r "$SUNRISE_SOURCE/tools" "$SHARED_SUNRISE_API/"
+          cp -r "$SUNRISE_SOURCE/tools" "$SHARED_HORIZON_API/"
+          cp -r "$SHARED_HORIZON_API/crates/sunrise-mod-api" "$SHARED_HORIZON_API/crates/horizon-mod-api"
+          sed -i 's/^name = "sunrise-mod-api"/name = "horizon-mod-api"/' \
+            "$SHARED_HORIZON_API/crates/horizon-mod-api/Cargo.toml"
+          for crates_dir in "$SHARED_SUNRISE_API/crates" "$SHARED_HORIZON_API/crates"; do
+            cat > "$crates_dir/Cargo.toml" <<'EOF'
+          [workspace]
+          members = ["*"]
+          resolver = "2"
+
+          [workspace.package]
+          edition = "2024"
+          license = "PolyForm-Shield-1.0.0"
+          rust-version = "1.95"
+
+          [workspace.lints.clippy]
+          too_many_arguments = "allow"
+          type_complexity = "allow"
+          needless_range_loop = "allow"
+          large_enum_variant = "allow"
+          EOF
+          done
+          SDK_TIMESTAMP=$(git -C "$SUNRISE_SOURCE" log -1 --format=%cI)
+          find "$BUILD_DIR/.shared-sdk" -type f -exec touch -d "$SDK_TIMESTAMP" {} +
+
           for mod_file in "${mod_files[@]}"; do
             mod_name=$(basename "$mod_file" .smod)
             echo "Building $mod_name..."
             mod_tmp=$(mktemp -d)
             unzip -q "$mod_file" -d "$mod_tmp"
             mkdir -p "$BUILD_DIR/$mod_name"
-            cp -r "$mod_tmp"/. "$BUILD_DIR/$mod_name/"
+            cp -rp "$mod_tmp"/. "$BUILD_DIR/$mod_name/"
             rm -rf "$mod_tmp"
             cd "$BUILD_DIR/$mod_name"
-            # Rebuild the SDK workspaces every time because some .smod archives
-            # contain stale SDK copies with incomplete workspace manifests.
-            rm -rf .sunrise/sdk/api/crates
-            mkdir -p .sunrise/sdk/api/crates
-            cp -r "$SUNRISE_SOURCE/crates"/. .sunrise/sdk/api/crates/
-            rm -rf .sunrise/sdk/api/tools
-            cp -r "$SUNRISE_SOURCE/tools" .sunrise/sdk/api/
-            echo '[workspace]' > .sunrise/sdk/api/crates/Cargo.toml
-            echo 'members = ["*"]' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo 'resolver = "2"' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo '' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo '[workspace.package]' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo 'edition = "2024"' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo 'license = "PolyForm-Shield-1.0.0"' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo 'rust-version = "1.95"' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo '' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo '[workspace.lints.clippy]' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo 'too_many_arguments = "allow"' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo 'type_complexity = "allow"' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo 'needless_range_loop = "allow"' >> .sunrise/sdk/api/crates/Cargo.toml
-            echo 'large_enum_variant = "allow"' >> .sunrise/sdk/api/crates/Cargo.toml
+            python3 - "$PWD/Cargo.toml" "$SHARED_SUNRISE_API/crates" "$SHARED_HORIZON_API/crates" <<'PY'
+          import sys
+          import os
+          from pathlib import Path
 
-            rm -rf .horizon/sdk/api/crates
-            mkdir -p .horizon/sdk/api/crates
-            cp -r "$SUNRISE_SOURCE/crates"/. .horizon/sdk/api/crates/
-            cp -r .horizon/sdk/api/crates/sunrise-mod-api .horizon/sdk/api/crates/horizon-mod-api
-            sed -i 's/^name = "sunrise-mod-api"/name = "horizon-mod-api"/' .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
-            rm -rf .horizon/sdk/api/tools
-            cp -r "$SUNRISE_SOURCE/tools" .horizon/sdk/api/
-            echo '[workspace]' > .horizon/sdk/api/crates/Cargo.toml
-            echo 'members = ["*"]' >> .horizon/sdk/api/crates/Cargo.toml
-            echo 'resolver = "2"' >> .horizon/sdk/api/crates/Cargo.toml
-            echo '' >> .horizon/sdk/api/crates/Cargo.toml
-            echo '[workspace.package]' >> .horizon/sdk/api/crates/Cargo.toml
-            echo 'edition = "2024"' >> .horizon/sdk/api/crates/Cargo.toml
-            echo 'license = "PolyForm-Shield-1.0.0"' >> .horizon/sdk/api/crates/Cargo.toml
-            echo 'rust-version = "1.95"' >> .horizon/sdk/api/crates/Cargo.toml
-            echo '' >> .horizon/sdk/api/crates/Cargo.toml
-            echo '[workspace.lints.clippy]' >> .horizon/sdk/api/crates/Cargo.toml
-            echo 'too_many_arguments = "allow"' >> .horizon/sdk/api/crates/Cargo.toml
-            echo 'type_complexity = "allow"' >> .horizon/sdk/api/crates/Cargo.toml
-            echo 'needless_range_loop = "allow"' >> .horizon/sdk/api/crates/Cargo.toml
-            echo 'large_enum_variant = "allow"' >> .horizon/sdk/api/crates/Cargo.toml
+          manifest = Path(sys.argv[1])
+          original_stat = manifest.stat()
+          text = manifest.read_text()
+          rewritten = 0
+          for old, new in (
+              (".sunrise/sdk/api/crates/", sys.argv[2] + "/"),
+              (".horizon/sdk/api/crates/", sys.argv[3] + "/"),
+          ):
+              for quote in ('"', "'"):
+                  token = f"{quote}{old}"
+                  rewritten += text.count(token)
+                  text = text.replace(token, f"{quote}{new}")
+          if rewritten == 0:
+              raise SystemExit("no pinned Sunrise SDK dependency path found")
+          manifest.write_text(text)
+          os.utime(manifest, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+          PY
             mkdir -p .cargo
             echo "[target.aarch64-linux-android]" >> .cargo/config.toml
             echo "linker = \"$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang\"" >> .cargo/config.toml
@@ -125,12 +156,28 @@ jobs:
             export CC_aarch64_linux_android="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
             export CXX_aarch64_linux_android="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++"
             export AR_aarch64_linux_android="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+            if ! mod_lib_name=$(python3 - "$PWD/Cargo.toml" <<'PY'
+          import sys
+          import tomllib
+
+          with open(sys.argv[1], "rb") as file:
+              manifest = tomllib.load(file)
+          lib = manifest.get("lib", {})
+          if "cdylib" not in lib.get("crate-type", []):
+              raise SystemExit("Cargo.toml has no cdylib target")
+          print(lib.get("name", manifest["package"]["name"]).replace("-", "_"))
+          PY
+            ); then
+              echo "FAILED: $mod_name (no cdylib target)" >&2
+              fail_count=$((fail_count + 1))
+              failed_mods+=("$mod_name")
+              cd "$GITHUB_WORKSPACE"
+              continue
+            fi
             if cargo build --release --target aarch64-linux-android 2>&1 | tail -30; then
-              so_files=(target/aarch64-linux-android/release/*.so)
-              if [ ${#so_files[@]} -gt 0 ]; then
-                for so_file in "${so_files[@]}"; do
-                  cp "$so_file" "$BUILD_DIR/${mod_name}-$(basename "$so_file")"
-                done
+              so_file="$CARGO_TARGET_DIR/aarch64-linux-android/release/lib${mod_lib_name}.so"
+              if [ -f "$so_file" ]; then
+                cp "$so_file" "$BUILD_DIR/${mod_name}-$(basename "$so_file")"
                 echo "SUCCESS: $mod_name"
                 success_count=$((success_count + 1))
               else
