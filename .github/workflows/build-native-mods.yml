@@ -33,8 +33,8 @@ jobs:
         id: cargo_cache_key
         run: echo "rustc=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Cargo build artifacts
-        uses: actions/cache@v4
+      - name: Restore Cargo build artifacts
+        uses: actions/cache/restore@v4
         with:
           path: |
             /tmp/sunrise-native-cargo-target/release
@@ -210,3 +210,14 @@ jobs:
           path: /tmp/mods-build/*.so
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Save Cargo build artifacts
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /tmp/sunrise-native-cargo-target/release
+            /tmp/sunrise-native-cargo-target/aarch64-linux-android/release
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: sunrise-native-${{ runner.os }}-android-r27b-${{ steps.cargo_cache_key.outputs.rustc }}-8eb271b3-${{ hashFiles('sunrise-native-mods/*.smod') }}
