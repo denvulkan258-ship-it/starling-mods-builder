@@ -1,8 +1,787 @@
-# Referência da API nativa Sunrise
+# 🌅 Sunrise Dev Mappings
+
+> **Manual de autoria e migração de mods Sunrise nativos**<br>
+> **API documentada:** `sunrise-mod-api` + `sunrise-mod-vocab`<br>
+> **Commit Sunrise:** `8eb271b31629aa7941618596b70ca93fc576fcb5`<br>
+> **Idioma deste guia:** português · **Linguagem dos mods:** Rust
+> **Escopo:** estrutura, formato, contratos de API e como escrever ou adaptar código. Compilar, gerar o `.so` e instalar o mod são etapas separadas.
+
+🟢 **Confirmado**: verificado no source/API do commit pinado.<br>
+🟡 **Depende do caso**: consulte o hook, host, fase e tipo concretos antes de usar.
+🔴 **Não presuma**: não existe equivalência confirmada ou a API não promete esse comportamento.
+
+> **Fonte da verdade:** as assinaturas deste documento e do apêndice pertencem somente ao commit acima. Se o mod usar outro `sunrise` em `sunrise-mod.toml`, gere uma nova referência para aquele commit antes de portar código. Não combine assinaturas de builds diferentes.
+
+---
+
+## 🧭 Navegação
+
+1. [🧩 O que é um mod Sunrise](#1-o-que-é-um-mod-sunrise)
+2. [🗂️ Anatomia e organização do projeto](#2-anatomia-e-organização-do-projeto)
+3. [🏷️ Manifesto e identidades](#3-manifesto-e-identidades)
+4. [🦀 Rust do mod e pontos de entrada](#4-rust-do-mod-e-pontos-de-entrada)
+5. [🧠 Modelo mental: Hooks, Hosts, Events e Parts](#5-modelo-mental-hooks-hosts-events-e-parts)
+6. [🪝 Hooks: assinaturas, lados e despacho](#6-hooks-assinaturas-lados-e-despacho)
+7. [🧰 Hosts: acesso correto ao jogo](#7-hosts-acesso-correto-ao-jogo)
+8. [⏱️ Registro e ciclo de vida](#8-registro-e-ciclo-de-vida)
+9. [🧩 Parts: comportamento ligado a objetos](#9-parts-comportamento-ligado-a-objetos)
+10. [🧱 Tipos, registries e chaves](#10-tipos-registries-e-chaves)
+11. [📦 Dados, recursos, conteúdo e assets](#11-dados-recursos-conteúdo-e-assets)
+12. [💾 Estado: memória, config, settings e attachments](#12-estado-memória-config-settings-e-attachments)
+13. [🌐 Networking e `Wire`](#13-networking-e-wire)
+14. [🔗 Dependências e integração entre mods](#14-dependências-e-integração-entre-mods)
+15. [🛑 Erros, recusas, panics e transações](#15-erros-recusas-panics-e-transações)
+16. [🧵 Threads, aleatoriedade e desempenho](#16-threads-aleatoriedade-e-desempenho)
+17. [🧪 Receitas de implementação](#17-receitas-de-implementação)
+18. [🔄 Como atualizar um mod sem adivinhar](#18-como-atualizar-um-mod-sem-adivinhar)
+19. [✅ Checklist de autoria](#19-checklist-de-autoria)
+20. [📚 Apêndice: índice integral da API](#apêndice-índice-integral-da-api)
+
+### 📂 Formatos disponíveis
+
+| Arquivo | Conteúdo |
+|---|---|
+| [`SUNRISE-DEV-MAPPINGS.txt`](SUNRISE-DEV-MAPPINGS.txt) | Guia e catálogo integral em texto simples |
+| [`SUNRISE-DEV-MAPPINGS.json`](SUNRISE-DEV-MAPPINGS.json) | Guia Markdown incorporado e símbolos como registros estruturados |
+| [`SUNRISE-DEV-MAPPINGS.tiny`](SUNRISE-DEV-MAPPINGS.tiny) | Todos os símbolos em formato TSV **Sunrise Tiny v1**, definido abaixo; não é Fabric Tiny v2 |
+
+O `.tiny` usa UTF-8 e registros separados por tabulação: `sunrise-tiny<TAB>1`, linhas `meta<TAB>chave<TAB>valor`, uma linha `columns<TAB>kind<TAB>path<TAB>signature<TAB>source` e uma linha `symbol` com essas quatro colunas para cada item. Campos escapam `\` como `\\`, tab como `\t`, quebra de linha como `\n` e retorno de carro como `\r`. `path` é o caminho Rust canônico, `kind` é a categoria rustdoc, `signature` é a declaração exata e `source` aponta para a linha do source pinado quando o rustdoc fornece essa localização; `-` significa que não há span direto, por exemplo em um re-export. O arquivo declara contagem e SHA para validar se está completo.
+
+Os três exports são reproduzíveis com [`scripts/export_sunrise_mappings.py`](scripts/export_sunrise_mappings.py). Execute na raiz do repositório após atualizar o mapping Markdown.
+
+---
+
+## 1. O que é um mod Sunrise
+
+Há dois estilos de pacote `.smod`:
+
+| Tipo | Conteúdo | Código Rust executado? |
+|---|---|---:|
+| **Content mod** | `data/`, `assets/` e manifesto | Não |
+| **Native mod** | código Rust, manifesto e, opcionalmente, `data/`, `assets/` e arquivos `runtime/` | Sim |
+
+Este manual trata de **native mods**. Eles usam Rust e a API `mod_api`; não são mods WASM. O `.smod` é o pacote de distribuição com os arquivos de origem e recursos, não é o `.so` compilado.
+
+Um native mod pode:
+
+- observar ou influenciar momentos globais do jogo por `Hooks`;
+- fornecer serviços por `Host` quando o hook os disponibiliza;
+- registrar conteúdo e comportamento por `Registrar`, eventos de registro e `Parts`;
+- armazenar dados com o sistema de attachments, configs, settings ou armazenamento próprio;
+- comunicar dados entre cliente e servidor por payloads `Wire`, quando o tipo e o canal são apropriados.
+
+O acesso é deliberadamente tipado: uma chamada disponível no servidor pode não existir no cliente, durante registro pode não haver mundo carregado, e um handle pode deixar de apontar para um objeto residente.
+
+---
+
+## 2. Anatomia e organização do projeto
+
+### Estrutura recomendada
+
+```text
+meu_mod/
+├── sunrise-mod.toml       # identidade, versão, lado, dependências e pin Sunrise
+├── Cargo.toml             # crate Rust; API Sunrise como dependência path local do SDK
+├── Cargo.lock             # mantenha no controle de versão quando houver deps crates.io
+├── src/
+│   ├── lib.rs             # raiz do crate e o único impl Hooks marcado
+│   ├── hooks.rs           # funções auxiliares dos hooks (opcional)
+│   ├── parts/
+│   │   ├── mod.rs
+│   │   └── blocks.rs      # implementações de Parts (opcional)
+│   ├── config.rs          # parse/validação da configuração (opcional)
+│   └── state.rs           # estado do mod (opcional)
+├── assets/
+│   └── meu_mod/
+│       ├── lang/en_us.json
+│       └── textures/...
+├── data/
+│   └── meu_mod/
+│       ├── recipes/...
+│       └── tags/...
+├── runtime/               # dados imutáveis do pacote; opcional
+├── icon.png               # ícone quadrado, opcional
+└── .sunrise/              # SDK local baixado; ignorado e não empacotado
+```
+
+O formato interno do `.smod` é **flat**: `sunrise-mod.toml` e `Cargo.toml` ficam na raiz do arquivo, sem uma pasta `meu_mod/` adicional. `Cargo.toml` define o crate; `sunrise-mod.toml` define a identidade do mod. Não confunda os dois.
+
+### Organizar módulos Rust
+
+Use `src/lib.rs` para imports, estado compartilhado pequeno e o `impl Hooks` marcado. Separe implementação por domínio (`hooks`, `parts`, `config`, `network`, `content`) com `mod`/`pub mod` normais do Rust. Módulos Rust são organização do seu crate; não são automaticamente hooks, Parts ou módulos injetados no source do jogo.
+
+```rust
+mod hooks;
+mod parts;
+
+#[derive(Default)]
+struct MeuMod;
+
+#[mod_api::sunrise_mod]
+impl mod_api::Hooks for MeuMod {
+    // O corpo do impl marcado deve estar na raiz src/lib.rs.
+}
+```
+
+🟢 Uma crate pode ter módulos de suporte. O requisito especial é que o único `impl Hooks` marcado com `#[mod_api::sunrise_mod]` esteja na raiz do crate, em geral `src/lib.rs`. Se a macro não estiver lá, o ponto de entrada gerado não estará onde o loader espera.
+
+### Forma da crate
+
+A linguagem do mod é **Rust**. O nome da biblioteca usada no código é `mod_api`, embora o pacote do SDK se chame `sunrise-mod-api`. Nas `.smod` deste projeto a crate é produzida como biblioteca nativa `cdylib`; não escreva API inventada para Minecraft Java nem importe crates internos do jogo.
+
+Exemplo mínimo de `Cargo.toml` coerente com os pacotes nativos deste repositório:
+
+```toml
+[package]
+name = "meu-mod"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sunrise-mod-api = { path = ".sunrise/sdk/api/crates/sunrise-mod-api" }
+```
+
+O pacote Rust pode ter nome/versão próprios; eles **não substituem** `id` e `version` do manifesto Sunrise. O path sob `.sunrise/sdk/` representa o SDK pinado localmente; `.sunrise/` é material de desenvolvimento, não parte do `.smod`.
+
+> ⚠️ Não adicione uma segunda cópia/versionamento de `sunrise-mod-api` via crates.io, Git ou path arbitrário. O SDK tem de ser a API do mesmo build pinado pelo mod.
+
+---
+
+## 3. Manifesto e identidades
+
+O manifesto é `sunrise-mod.toml`. Exemplo de forma para native mod:
+
+```toml
+id = "meu_mod"
+name = "Meu Mod"
+version = "0.1.0"
+description = "Exemplo de mod nativo"
+authors = ["Autor"]
+license = "MIT"
+side = "both"
+
+[native]
+game = "26.3"
+sunrise = "8eb271b31629aa7941618596b70ca93fc576fcb5"
+```
+
+### Campos importantes
+
+| Campo | Função | Regra de uso |
+|---|---|---|
+| `id` | Identidade estável e namespace padrão dos recursos | Minúsculas, dígitos e `_`; mantenha o mesmo entre versões publicadas |
+| `name` | Nome apresentado às pessoas | Texto de exibição |
+| `version` | Versão do mod | SemVer; é a versão que dependências consultam |
+| `authors`, `description`, `license`, `homepage`, `issues` | Metadados | Informe quando aplicável |
+| `side` | Instalações em que o pacote se aplica | `both`, `client` ou `server`; não confunda com o lado lógico de execução do hook |
+| `capabilities` | Capacidades do pacote final | `cargo sunrise-mod build` escreve `["registries"]`; não copie para o manifesto-fonte |
+| `[native].game` | Versão Minecraft do build pinado | Para este build: `"26.3"` |
+| `[native].sunrise` | Identidade exata do source/API Sunrise | SHA de 40 caracteres do commit usado |
+| `[native].mixins` | Pin da ferramenta horizon-mixins | Só informe quando o pacote usa essa rota; deve corresponder ao SDK/build |
+
+🟢 Neste projeto, os pacotes de mod têm `[native]` com `game = "26.3"` e o SHA acima. O build escreve `api = "0.2"` e `capabilities = ["registries"]` no pacote `.smod`; não os escreva no manifesto-fonte. `api` é metadado do pacote, não versão Rust do crate.
+
+### Manifesto não é Cargo
+
+- `sunrise-mod.toml` → ID público, versão do mod, lado, dependências, pin do jogo/API e recursos de pacote.
+- `Cargo.toml` → crate Rust, edition, tipo de biblioteca, módulos e dependências Rust.
+- `Cargo.lock` → versões/checksums das dependências registry do mod, quando houver.
+
+Dependências entre mods Sunrise vão em `[dependencies]` no manifesto. Dependências de crates Rust vão em `[dependencies]` no Cargo. São dois grafos diferentes.
+
+### Dependências de outros mods
+
+```toml
+[dependencies]
+base_lib = "^1"
+extra_mod = { version = "^2", optional = true }
+```
+
+Os requisitos são SemVer da `version` em `sunrise-mod.toml`, não do `Cargo.toml`. A resolução/ordem de mods não é substituto para uma dependência de código Rust, nem uma referência de API deve ser criada sem declarar a dependência Sunrise correspondente. Opcional significa que pode faltar; se estiver instalado e aplicável, a versão ainda deve satisfazer o requisito.
+
+Mais campos suportados e semântica de `side`, `order`, `reason`, `url`, `incompatible` e `discouraged` estão no [schema pinado do manifesto](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/reference/manifest.md).
+
+---
+
+## 4. Rust do mod e pontos de entrada
+
+### Exemplo mínimo completo: saudar ao entrar
+
+```rust
+use mod_api::{self, Hooks, PlayerLoggedInEvent, ServerHost, Text};
+
+#[derive(Default)]
+struct Greeter;
+
+#[mod_api::sunrise_mod]
+impl Hooks for Greeter {
+    fn player_logged_in(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerLoggedInEvent<'_>,
+    ) {
+        let line = format!("Olá, {}!", event.name);
+        if let Some(player) = host.player(event.player) {
+            let _ = player.tell(host, Text::literal(line));
+        }
+    }
+}
+```
+
+### Regras estruturais
+
+1. O tipo concreto que representa o mod implementa `Default`.
+2. O `impl Hooks` marcado é único e fica no crate root.
+3. A macro `#[mod_api::sunrise_mod]` gera a factory do mod e a subscrição dos métodos presentes.
+4. Implemente apenas os callbacks que realmente quer receber; não replique um trait inteiro de uma versão anterior.
+5. Use exatamente os parâmetros do trait. `rustc` rejeita typo, parâmetro ausente, tipo/retorno incompatível.
+6. Hooks e Parts usam `&self`; o estado compartilhado precisa respeitar `Send + Sync` conforme o contrato do trait.
+
+### Exemplo com submódulo para lógica pura
+
+```rust
+// src/lib.rs
+mod greeting;
+
+use mod_api::{self, Hooks, PlayerLoggedInEvent, ServerHost};
+
+#[derive(Default)]
+struct Greeter;
+
+#[mod_api::sunrise_mod]
+impl Hooks for Greeter {
+    fn player_logged_in(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerLoggedInEvent<'_>,
+    ) {
+        greeting::send(host, event);
+    }
+}
+```
+
+```rust
+// src/greeting.rs
+use mod_api::{PlayerLoggedInEvent, ServerHost, Text};
+
+pub fn send(host: &mut dyn ServerHost, event: &PlayerLoggedInEvent<'_>) {
+    if let Some(player) = host.player(event.player) {
+        let _ = player.tell(host, Text::literal(format!("Olá, {}!", event.name)));
+    }
+}
+```
+
+O exemplo ilustra Rust modularizado; para uma função de hook real, use exatamente o tipo de borrow do campo-evento que a assinatura da API fornecer.
+
+---
+
+## 5. Modelo mental: Hooks, Hosts, Events e Parts
+
+```text
+Hooks  ── recebe um momento global ──► Event
+  │                                      │
+  ├─ recebe um Host tipado ◄─────────────┘
+  │       └─ oferece somente serviços permitidos nesse lado/fase
+  │
+  └─ register ──► Registrar ──► Part ligado a tipos/IDs específicos
+```
+
+| Conceito | Pergunta respondida |
+|---|---|
+| `Hooks` | “Em que momento global do jogo quero participar?” |
+| Evento (`...Event`) | “Que dados e decisões pertencem a este momento?” |
+| `Host` | “Que leitura/escrita/serviço está disponível neste callback?” |
+| `Registrar` | “Que chaves, Parts, configs e providers meu mod declara no setup?” |
+| `Part` | “Que comportamento implemento para este bloco/item/entidade/tipo?” |
+| `Attachment` | “Como guardo dados tipados ligados a um holder do jogo?” |
+
+Use hook global se o comportamento vale para o momento em si. Use Part se o jogo deve chamar o mod somente para objetos aos quais o mod anexou comportamento.
+
+---
+
+## 6. Hooks: assinaturas, lados e despacho
+
+### Descobrir o callback correto
+
+Para cada callback, confirme no índice integral ao final:
+
+- nome exato e trait que o declara (`Hooks` ou um `Part`);
+- parâmetros na ordem correta;
+- lado/host (`ServerHost`, `ClientHost`, `HostSide`, `LevelHost` etc.);
+- tipo e mutabilidade do evento;
+- retorno e significado (`Flow`, `Option<T>`, `Result`, `()`);
+- documentação de thread, fase, cancelamento e limites de acesso.
+
+Não deduza a assinatura pelo nome ou pelo comportamento de uma versão antiga.
+
+### Formas gerais de despacho
+
+| Estilo | Significado |
+|---|---|
+| Listen | Mods inscritos observam/reagem; não é automaticamente cancelável |
+| Cancellable | O contrato do evento permite aceitar ou vetar uma ação |
+| Replacement | Uma resposta aceita pode substituir a resposta padrão; o valor exato depende do hook |
+| Collection | Listeners contribuem itens/valores para uma coleção |
+
+Estas categorias descrevem padrões; a regra concreta está na documentação e assinatura do hook.
+
+### Ordem
+
+- A macro subscreve apenas os métodos implementados no `impl Hooks`.
+- Hook listener pode declarar prioridade quando o atributo é permitido, por exemplo `#[listener(priority = 10)]`.
+- Prioridade maior executa antes; prioridade padrão é zero.
+- Quando prioridades empatam, a ordem de dependências dos mods determina o desempate.
+- `receive_cancelled` só se aplica a hook cancelável e permite inspecionar eventos já cancelados quando suportado.
+- Uma implementação posterior limpar `event.cancelled` só reverte cancelamento nos hooks cuja regra permite; algumas decisões são sticky.
+
+### Campos do evento
+
+O evento diz quais valores são lidos ou editáveis. Não presuma que:
+
+- todos os campos são mutáveis;
+- modificar um campo cancela a ação;
+- cancelar a ação reverte efeitos colaterais feitos pelo próprio mod;
+- todas as variantes de enum/tipo serão exaustivas em versões futuras.
+
+Quando o tipo for marcado `#[non_exhaustive]`, mantenha wildcard apropriado ao fazer `match`/desestruturação.
+
+---
+
+## 7. Hosts: acesso correto ao jogo
+
+O tipo do host é uma fronteira de capacidade. A presença de um handle (`PlayerRef`, `LevelRef`, etc.) não prova que o objeto ainda está residente, nem que uma operação pode ser executada nesta fase.
+
+| Host/contexto | Papel geral | Limite fundamental |
+|---|---|---|
+| `Host` | Serviços e leituras comuns | Não dá por si só escrita de servidor |
+| `ServerHost` | Serviços de servidor e operações autoritativas | Usar somente em callback/fase em que foi fornecido |
+| `ClientHost` | Estado e serviços do cliente | Não substitui autoridade de servidor |
+| `HostSide` | Branch tipado para servidor/cliente | Tratar as variantes separadamente |
+| `LevelHost`/`LevelSide` | Leitura do nível e acesso restrito | Não equivale a host completo de jogador/menu |
+| `RegistrationContext` | Snapshot de startup e metadados | Não há mundo vivo durante registro |
+| contextos de reload/data-load | Geração publicada/preparação de recursos | Não são hosts de gameplay |
+
+### Regras de operação
+
+- Respeite o tipo de retorno; `None` pode significar inexistente **ou** indisponível, conforme o método.
+- Leia a documentação do erro tipado antes de tratar falha como “não existe”.
+- Leituras de nível não carregam chunks por conveniência.
+- Handles podem ficar obsoletos depois de chamadas que despacham outros hooks; revalide/re-resolva.
+- Não guarde referências emprestadas do host/evento fora do callback. Copie os dados próprios necessários.
+- Não chame Host a partir de `Drop`; fase recusada durante unwind pode transformar erro em abort do processo.
+- Libere locks do estado próprio antes de chamar Host: a chamada pode reentrar no código de outro mod ou no seu.
+
+---
+
+## 8. Registro e ciclo de vida
+
+### Fases conceituais
+
+| Momento | O que fazer | O que não presumir |
+|---|---|---|
+| `Hooks::register` | Pedir registry keys, registrar Parts/providers/config/settings, preparar estruturas próprias | Mundo ao vivo e declarações de mods anteriores já publicadas |
+| Hooks de declaração de conteúdo | Registrar `Block`/`Item` ou responder aos eventos permitidos | Alterações imediatas ao mundo por chamada de gameplay |
+| Setup do cliente | Inicialização permitida ao cliente, com contexto específico | `ClientHost` completo e handles de mundo, salvo se assinatura fornecer |
+| Reload de recursos | Preparar dados/recursos da geração e publicar conforme callbacks | Ler de outro listener dados ainda não publicados |
+| Gameplay normal | Reagir a hooks com host/evento fornecidos | Que todos os serviços são válidos em todo hook |
+| Unload/config lifecycle | Desfazer estado de ciclo de vida quando API avisa | Que processo inteiro vai terminar junto com um mundo |
+
+As fases são decididas pelas assinaturas; esta tabela orienta, não amplia permissões.
+
+### Registro é staged
+
+Declarações de um callback de registro ficam pendentes até o callback terminar com sucesso. Uma exceção em Rust (panic) descarta o lote daquele callback; outras chamadas de mods continuam conforme a regra daquela API. Erros de registro podem ser recusas tipadas, avisos ou recusas que impedem startup; não silencie um erro apenas para o código seguir.
+
+Use o `Registrar` no hook `register`, não guarde sua referência e não tente fazer registro tardio em `player_tick` ou outro hook de gameplay.
+
+### Diagnóstico
+
+Quando a API disponibilizar `Registrar::warn`/`refuse`, associe a mensagem ao mod atual e prefira uma causa acionável. Para respostas `Result`, trate/logue a falha no ponto que pode explicar o contexto; não converta falha de host/registro em sucesso silencioso ou valor falso genérico.
+
+---
+
+## 9. Parts: comportamento ligado a objetos
+
+| Trait de Part | Tipo de alvo |
+|---|---|
+| `BlockPart` | Um tipo de bloco, vanilla ou mod |
+| `BlockEntityPart` | Tipo de block entity; estende o comportamento do bloco |
+| `ItemPart` | Um tipo de item |
+| `MenuPart` | Tipo de menu aplicável |
+| `EntityPart` | Tipo de entidade |
+| Outras Parts | Veja as Parts e métodos públicos no índice completo |
+
+Para cada Part:
+
+1. Defina um tipo próprio que implementa o trait.
+2. Marque o `impl` com `#[mod_api::sunrise_part]`.
+3. No `Hooks::register`, peça a key correta e anexe a instância pelo método do `Registrar`.
+4. Implemente apenas métodos disponíveis para o tipo e semântica que deseja.
+5. Leia quais callbacks executam no servidor, cliente, render thread ou worker thread.
+
+Exemplo oficial mínimo de bloco:
+
+```rust
+use mod_api::{
+    AnalogOutputEvent, BlockPart, HasAnalogOutputEvent, Hooks,
+    LevelHost, LevelRandomHost, Registrar, RegistrationContext,
+};
+
+#[derive(Default)]
+struct MeuMod;
+struct MeuBloco;
+
+#[mod_api::sunrise_part]
+impl BlockPart for MeuBloco {
+    fn has_analog_output(&self, _: &dyn LevelHost, event: &mut HasAnalogOutputEvent) {
+        event.output = true;
+    }
+
+    fn analog_output(&self, _: &mut dyn LevelRandomHost, event: &mut AnalogOutputEvent) {
+        event.output = 15;
+    }
+}
+
+#[mod_api::sunrise_mod]
+impl Hooks for MeuMod {
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        let stone = r.block_key("minecraft:stone");
+        r.block_part(stone, MeuBloco);
+    }
+}
+```
+
+`BlockEntityPart` requer também a implementação de `BlockPart`, segundo o contrato do source. Não crie Parts duplicadas para mesmo alvo/kind esperando que elas somem: há regras de unicidade e diagnóstico na API.
+
+---
+
+## 10. Tipos, registries e chaves
+
+### ID de recurso vs key de registry
+
+IDs são nomes canônicos `namespace:path`, por exemplo `minecraft:stone` ou `meu_mod:cristal`. Uma `BlockKey`, `ItemKey` ou outra typed key é uma identidade tipada da instalação atual, não um nome persistente nem um número de rede.
+
+- Peça keys conhecidas em `Hooks::register` quando forem dependência estável do mod.
+- Para nome de arquivo/config/comando, parse o ID e consulte o host quando a tabela estiver disponível.
+- Persistir/serializar nomes canônicos, não slots internos, ordinais ou IDs numéricos de engine.
+- `BlockState` contém key e ordinal local do bloco; não persista ordinal como identidade universal.
+- Um nome de registry pode ser conhecido mesmo que não haja entrada carregada; confirme o retorno de lookup.
+- Cada registry possui suas próprias regras, mappings e lados disponíveis.
+
+### Type safety
+
+Prefira tipos da API (`BlockKey`, `ItemKey`, `EntityTypeKey`, `Identifier`, `ItemStack`, `Text`, etc.) a strings sem tipo, tipos Java ou structs da engine. No índice, procure primeiro pelo nome do tipo, depois pelos métodos e erros relacionados.
+
+Enums e structs marcados `non_exhaustive` exigem tratamento para futuras variantes/campos. `Option` e `Result` não são ruído: preservam diferenças entre ausente, recusado e indisponível.
+
+---
+
+## 11. Dados, recursos, conteúdo e assets
+
+Um mod nativo pode combinar callbacks Rust e os mesmos arquivos de dados/recursos que um content mod:
+
+```text
+data/<namespace>/...      # dados de servidor e declarações suportadas
+assets/<namespace>/...    # modelos, texturas, idioma e recursos do cliente
+runtime/...               # arquivos do pacote lidos pelo código; não são resource packs
+```
+
+- O namespace dos recursos normalmente corresponde ao `id` do mod.
+- Conteúdo JSON continua seguindo schema/codec do Sunrise/Minecraft para aquele tipo; não infira formato pelo nome do arquivo.
+- Assets carregados pelo sistema normal podem participar de resource reload.
+- Dados `runtime/` são distintos: imutáveis no pacote, listados e hash-verificados em `[runtime]`; não substituem `data/` nem `assets/`.
+- Para ler recursos após reload, use as APIs de host/reload listener adequadas; evite assumir caminho do filesystem do pacote.
+- Assets e dados colocados no pacote devem respeitar namespace, nome de arquivo e regras do schema.
+
+Native code pode declarar `Block` e `Item` em hooks de declaração suportados, e as declarações passam por validação de startup. Um `BlockPart` anexado a um bloco existente não é uma nova declaração de bloco.
+
+Para exemplos e schemas de recursos, use os guias de conteúdo no source pinado: [Content mods](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/how-to/content-mods.md), [World](https://github.com/starling-client/starling/tree/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/how-to/world) e [Items](https://github.com/starling-client/starling/tree/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/how-to/items).
+
+---
+
+## 12. Estado: memória, config, settings e attachments
+
+Escolha o armazenamento conforme escopo e ciclo de vida:
+
+| Dado | Mecanismo adequado |
+|---|---|
+| Estado temporário do mod em execução | Struct do mod/estado sincronizado; gerencie reset e concorrência |
+| Opções editáveis por pessoa | Settings registrados |
+| Arquivo TOML/JSON gerenciado pelo mod/jogo | Config registrada e callbacks do ciclo de vida |
+| Dado ligado a level/chunk/entity/player/block entity | Attachment |
+| Dados grandes de mundo/instância | Filesystem via caminho fornecido por Host, com escopo apropriado |
+| Bytecode/tabela imutável embarcada | `runtime/` com hash no manifesto |
+
+### Config e settings
+
+- Registre configs/settings em `Hooks::register`.
+- A config tem ciclo de Loading/Reloading/Unloading; aplique parsing/validação e lide com falhas.
+- Settings usam `SettingKey` emitida no registro, e o Host pode oferecer leitura/escrita tipada conforme assinatura.
+- Não guarde diretórios inventados no cwd do processo; use `config_dir()`, `instance_dir()` ou `world_dir()` do Host adequado.
+- Settings não são banco de dados para arquivos grandes.
+
+### Attachments
+
+Use `AttachmentDescriptor<T>`/`AttachmentKey<T>` para estado que pertence a holder do jogo. Registre descriptor e políticas no startup; guarde key tipada; escolha codecs de persistência e/ou sincronização somente quando necessários.
+
+- Persistência (`serialize(codec)`) e sync (`sync(codec)`) são políticas diferentes.
+- Dados sincronizados precisam de tipo/caminho de API suportados em ambos os lados.
+- Codec valida conversão; trate erros e dados de instalações antigas.
+- Key pertence à instalação que a registrou; não a reutilize cegamente após novo ciclo de load.
+- Para queries em muitos holders, use query API; não faça varredura global em todo tick.
+
+Veja [Attachments](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/concepts/attachments.md), [Configs/settings](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/how-to/mod-settings.md) e o índice integral para assinaturas exatas.
+
+---
+
+## 13. Networking e `Wire`
+
+Callbacks de hooks são **in-process**, não mensagens de rede. Não serialize diretamente `Event`, `Host`, key local, handle, capability, `TransactionContext` ou view emprestada.
+
+Quando precisar enviar dados:
+
+1. Crie seu próprio tipo que represente somente os dados necessários.
+2. Derive `mod_api::Wire` se todos os campos tiverem implementação e o layout for compatível.
+3. Registre/use o canal ou payload de Sunrise conforme o guia de networking.
+4. Valide o valor recebido antes de usá-lo como entrada para operações de jogo.
+5. Use tipos portáveis como `Identifier`/nomes canônicos no lugar de slots/key internos.
+
+```rust
+#[derive(mod_api::Wire)]
+pub struct MinhaMensagem {
+    pub item: mod_api::Identifier,
+    pub quantidade: u32,
+}
+```
+
+`Wire` é um formato de codec de Sunrise, não serde JSON e não a serialização arbitrária de qualquer Rust type. Ordens de campo/variantes fazem parte do layout; mudar o formato ou semântica pode quebrar compatibilidade. Tipos emprestados, handles locais e certos objetos de cliente/render não são serializáveis; confirme no índice e no guia [Wire types](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/concepts/wire-types.md).
+
+---
+
+## 14. Dependências e integração entre mods
+
+Há duas noções distintas:
+
+1. **Dependência Sunrise** no `sunrise-mod.toml`: identifica outro pacote por mod ID, verifica presença/versão/lado e pode influenciar a ordem de dispatch.
+2. **Dependência Rust** no `Cargo.toml`: existe quando o código importa uma crate. A ferramenta de build deve ligar o pacote nativo correspondente segundo o contrato do build.
+
+Para API de biblioteca publicada por outro mod:
+
+- declare a dependência Sunrise com a versão correta;
+- use a crate/root API exposta por aquela biblioteca;
+- publique apenas o contrato que consumidores realmente precisam;
+- para integração opcional, use os mecanismos de feature/`if_installed!` documentados pelo SDK;
+- não mantenha cópias incompatíveis de tipos compartilhados em crates diferentes.
+
+Dependência opcional ausente pode ser omitida; não chame sua API sem gate apropriado. Dependência instalada mas fora da faixa de versão continua incompatível. Side do pacote é lado de instalação; não substitui `ServerHost`/`ClientHost` do callback.
+
+Para eventos privados de uma library entre mods, veja `#[derive(mod_api::Event)]`, `Registrar::add_listener` e `Host::post` na referência integral e [Mod events](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/concepts/mod-events.md).
+
+---
+
+## 15. Erros, recusas, panics e transações
+
+### Trate os erros como parte do contrato
+
+- `Option<T>`: o resultado pode não existir ou não estar disponível; leia a doc do método para diferenciar.
+- `Result<T, E>`: preserve ou reporte `E`; não descarte a causa importante.
+- Recusa de registro: normalmente é erro de declaração/validação, não exceção de gameplay.
+- Panic: pode desativar callback, descartar outputs staged ou gerar aviso de erro; não use `panic!` como fluxo de controle.
+
+Evite padrões que ocultam erro:
+
+```rust
+// Perigoso como política geral: some com a causa.
+let value = operation().unwrap_or_default();
+let _ = register_something();
+```
+
+Prefira tratar a falha no contexto correto:
+
+```rust
+if let Err(error) = register_something() {
+    log::error!("meu_mod: não foi possível registrar: {error}");
+}
+```
+
+A ação correta pode ser retornar erro, recusar o mod, abortar uma transação ou registrar diagnóstico; siga a assinatura exata.
+
+### Transações
+
+Para mudanças relacionadas em storage journaled do servidor, use `HostTransaction`. Operações e capability writes devem receber host/contexto da mesma transação. `Ok(value)` solicita commit; `Err(error)` solicita abort. Uma transação não torna qualquer memória Rust, random draw ou IO externo reversível.
+
+- Não retenha `TransactionContext` depois do closure.
+- Use o contexto da frame mais interna e do mesmo host.
+- Não faça efeitos irreversíveis fora do journal assumindo rollback automático.
+- Leia as limitações de cada método/capability.
+
+---
+
+## 16. Threads, aleatoriedade e desempenho
+
+Hooks normalmente rodam na thread dona do lado (server ou client), mas API de worldgen, render e reload pode usar workers. O contrato de cada callback decide; nunca presuma thread pela categoria.
+
+- `thread_local!` é local à thread, não ao mundo/mod.
+- Tipos compartilhados precisam respeitar `Send + Sync` do trait e sincronizar estado próprio.
+- Evite locks guardados enquanto chama Host; callbacks podem reentrar.
+- Callbacks de render sem host devem usar entradas/estado imutável preparados para eles.
+- Worldgen concorrente deve ser determinístico em relação aos inputs, não à ordem de workers.
+- Use `RandomSource` oferecido pela API para stream do jogo. Draws no stream vivo avançam estado do jogo e não são automaticamente revertidos por transaction.
+- Evite alocação/varredura e parsing repetitivo em hooks frequentes; prepare dados em fases adequadas.
+
+---
+
+## 17. Receitas de implementação
+
+### A. Responder a um evento global
+
+1. Localize o evento em `Hooks`.
+2. Confirme lado, host, tipo/borrow do evento, retorno e possibilidade de cancelamento.
+3. Implemente o método exato no único impl marcado.
+4. Trate dados emprestados dentro do callback.
+
+### B. Anexar comportamento a um bloco/item
+
+1. Escolha `BlockPart` ou `ItemPart` conforme o alvo.
+2. Confirme o método de Part correspondente e o Host específico.
+3. Marque impl com `#[mod_api::sunrise_part]`.
+4. Em `Hooks::register`, peça key de ID e chame método de registro de Part.
+5. Valide o comportamento para blocos vanilla, IDs inexistentes e lado/thread usados.
+
+### C. Guardar dado em entidade/chunk
+
+1. Escolha holder exato.
+2. Defina tipo Rust e defaults.
+3. Registre `AttachmentDescriptor<T>` e capture `AttachmentKey<T>`.
+4. Adicione codec de persistência/sync apenas quando necessário.
+5. Trate `Undeclared`, holder ausente, chave obsoleta e falha de codec.
+
+### D. Adicionar config editável
+
+1. Declare `ConfigSpec` e listener no `register`.
+2. Faça parse da snapshot do callback.
+3. Atualize o estado derivado em Loading/Reloading.
+4. Reponha/limpe estado transitório em Unloading quando aplicável.
+5. Logue erro com mod/path/contexto; não deixe parsing falhar silenciosamente.
+
+### E. Enviar informação cliente-servidor
+
+1. Defina schema `Wire` com dados portáveis.
+2. Encontre a documentação do canal/payload.
+3. Registre o canal conforme a API.
+4. Envie no host/lado permitido.
+5. Valide conteúdo recebido e versões/layouts.
+
+Os nomes dos métodos concretos dependem do tipo e do objetivo; procure-os no índice integral em vez de copiar nomes de uma receita para caso diferente.
+
+---
+
+## 18. Como atualizar um mod sem adivinhar
+
+Faça o port para um SHA por vez. Guarde um commit base do mod e o SHA Sunrise antigo antes de mexer.
+
+1. **Identifique o pin atual e o alvo.** Leia `[native].sunrise`; obtenha source e API do SHA alvo.
+2. **Gere/abra o índice do SHA alvo.** Este documento e o apêndice estão para `8eb271b...`; outro pin requer outro índice.
+3. **Compile/cheque separadamente** (fora do escopo deste manual) e capture diagnóstico Rust completo por crate.
+4. **Corrija o primeiro erro causal de cada unidade**, não todos os erros em cascata:
+   - método não encontrado: encontre nome atual no trait correto;
+   - assinatura errada: compare `self`, args, mutabilidade, lifetime e retorno;
+   - tipo incompatível: trace o tipo até a origem e os conversions aceitos;
+   - trait não implementado: determine qual trait/API substitui a função antiga;
+   - erro runtime/semântica: consulte doc do hook e ciclo de vida, não só a mensagem de type-check.
+5. **Avalie semântica.** Ex.: renomear `config_files` para `config_dir` pode não ser substituição equivalente: leia o tipo/efeito esperado e reescreva a lógica.
+6. **Atualize um mod, valide, depois prossiga.** Não aplique substituições globais cegas em todos os `.smod`.
+7. **Registre a decisão.** Para APIs removidas, anote o caminho antigo, alternativa exata, diferenças e por que a semântica preserva (ou deliberadamente muda) o comportamento.
+8. **Revalide pacote/recursos e comportamento** com testes apropriados após migração.
+
+### Tabela de equivalências só com prova
+
+| API antiga | API nova | Estado | Evidência | Mudança semântica |
+|---|---|---|---|---|
+| Preencha após comparação source/API | Símbolo exato | ✅ confirmado / 🟡 parcial / ❌ sem equivalente | Link para source no SHA | Compatível? explicar |
+
+Não marque “confirmado” apenas porque o nome parece parecido. Se o método não existir e não houver contrato substituto verificado, marque **sem equivalência conhecida**; não invente fallback.
+
+### Diagnósticos já vistos em builds anteriores
+
+Builds anteriores deste repositório mostraram código chamando métodos ausentes como `ClientHost::consume_click` ou tipos antigos de config. Esses são exemplos de incompatibilidade de API, **não** prova que um nome novo é substituto direto. Consulte o source exato e faça a correção de cada mod.
+
+---
+
+## 19. Checklist de autoria
+
+### Projeto
+
+- [ ] `sunrise-mod.toml` e `Cargo.toml` estão na raiz da pasta/projeto e do pacote.
+- [ ] `id`/namespace não mudam acidentalmente; versão Sunrise do mod está em SemVer.
+- [ ] `[native].sunrise` identifica o commit de API realmente usado.
+- [ ] `Cargo.toml` referencia apenas o SDK desse pin e usa edition compatível.
+- [ ] O root crate e o mod Sunrise não estão confundidos como identidades distintas.
+
+### Código
+
+- [ ] Há um `#[derive(Default)]` para o tipo do mod.
+- [ ] Existe exatamente um `#[mod_api::sunrise_mod] impl Hooks` em `src/lib.rs`.
+- [ ] Cada nome e assinatura foi comparado com a referência do commit fixado.
+- [ ] Host, fase, lado, thread e lifetime são corretos para cada chamada.
+- [ ] `Result`, `Option`, registros recusados e panics têm tratamento explícito.
+- [ ] Estado em callback concorrente é seguro; locks não atravessam chamadas de Host.
+
+### API/semântica
+
+- [ ] Hook global vs Part foi escolhido corretamente.
+- [ ] Registry IDs viram keys tipadas em contexto permitido.
+- [ ] Dados persistidos/sincronizados têm schema/codec e compatibilidade pensados.
+- [ ] Nada local/emprestado (`Host`, handle, key interna, transaction token) é serializado como wire.
+- [ ] Escritas agrupadas e capability transfers usam transação quando necessário.
+- [ ] Dependências Sunrise estão no manifesto; dependências Rust no Cargo.
+
+### Recursos e pacote
+
+- [ ] `assets/<id>/` e `data/<id>/` usam namespace/caminhos corretos.
+- [ ] `runtime/` só contém dados imutáveis listados e hash-verificados.
+- [ ] `Cargo.lock` versionado quando necessário e sem dependência não fixada.
+- [ ] `.smod` não tem pasta wrapper extra, symlink, binários precompilados nem SDK `.sunrise/`.
+- [ ] O exemplo e comportamento descritos correspondem ao código testado.
+
+---
+
+## 📚 Fontes oficiais do commit pinado
+
+Todas as páginas abaixo são do mesmo SHA, evitando links “latest” que poderiam mudar:
+
+- [Documentação de modding — índice](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/SUMMARY.md)
+- [Primeiro native mod](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/start/first-mod.md)
+- [Escrevendo hooks](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/start/writing-hooks.md)
+- [Hook e Host](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/concepts/hooks-and-the-host.md)
+- [Fases de load](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/concepts/load-phases.md)
+- [Parts](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/concepts/parts.md)
+- [Manifesto e formato de pacote](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/reference/manifest.md)
+- [Crate nativa](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/how-to/native-mods/01-the-mods-crate.md)
+- [Pacote nativo](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/how-to/native-mods/02-the-package.md)
+- [Arquivos de dados/recursos](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/docs/modding/src/how-to/native-mods/03-data-files.md)
+- [API crate source](https://github.com/starling-client/starling/tree/8eb271b31629aa7941618596b70ca93fc576fcb5/crates/sunrise-mod-api)
+- [Vocabulary source](https://github.com/starling-client/starling/tree/8eb271b31629aa7941618596b70ca93fc576fcb5/crates/sunrise-mod-vocab)
+
+---
+
+## Apêndice: índice integral da API
+
+O catálogo integral gerado do `rustdoc` deste SHA está incorporado abaixo neste mesmo arquivo. Ele inclui assinaturas, métodos públicos/extension traits e links para as linhas do source pinado. Use o manual acima para conceito/uso; use o catálogo para a assinatura exata.
+
+> A API tem milhares de símbolos. “Índice integral” significa o inventário de itens públicos que o rustdoc expõe para estes crates; não significa que cada símbolo seja apropriado para todo mod ou lado. `__private`, itens hidden, APIs condicionadas e detalhes internos não devem ser tratados como contrato público.
+
+---
+
+### A.1 — Índice integral da API Rust
 
 > Índice gerado dos contratos públicos de Rust, com assinaturas de tipos, funções, métodos e variantes. Fonte: `sunrise-mod-api` + `sunrise-mod-vocab`, commit fixo `8eb271b31629aa7941618596b70ca93fc576fcb5`. O conteúdo corresponde à API que os `.smod` deste repositório devem usar; não misture com outra versão do Sunrise.
 
-## Começar
+### Começar
 
 Um mod `.smod` é um crate Rust compilado como biblioteca nativa. A biblioteca do SDK é importada como `mod_api`. O atributo `#[mod_api::sunrise_mod]` marca a implementação de `Hooks` e registra somente os callbacks implementados.
 
@@ -22,7 +801,7 @@ impl Hooks for Greeter {
 }
 ```
 
-## Como usar esta referência
+### Como usar esta referência
 
 - Procure o símbolo ou método pelo nome (Ctrl+F). Cada entrada contém a assinatura exposta e um link para a linha do source no commit pinado.
 - O caminho `mod_vocab::...` identifica onde a API é definida. `sunrise-mod-api` reexporta a vocabulary; para os tipos compartilhados, o caminho usual de import é `mod_api::...` (por exemplo, `mod_api::Hooks`).
@@ -87,7 +866,7 @@ impl Hooks for Greeter {
 **Índice:** 7168 símbolos públicos e membros dos traits de extensão.
 
 <a id="attachmentresult"></a>
-## AttachmentResult
+### AttachmentResult
 
 <details><summary><code>mod_vocab::AttachmentResult</code> <small>(type_alias)</small></summary>
 
@@ -98,7 +877,7 @@ type AttachmentResult<T> = std::result::Result<T, AttachmentError>;
 </details>
 
 <a id="answered"></a>
-## answered
+### answered
 
 <details><summary><code>mod_vocab::answered::Answered</code> <small>(struct)</small></summary>
 
@@ -111,7 +890,7 @@ struct Answered<T>;
 </details>
 
 <a id="attachment-queries"></a>
-## attachment_queries
+### attachment_queries
 
 <details><summary><code>mod_vocab::attachment_queries::AttachmentIterMut</code> <small>(struct)</small></summary>
 
@@ -174,7 +953,7 @@ fn set(&self, host: &mut dyn ServerHost, value: T) -> Result<(), AttachmentRowEr
 </details>
 
 <a id="backend"></a>
-## backend
+### backend
 
 <details><summary><code>mod_vocab::backend</code> <small>(module)</small></summary>
 
@@ -337,7 +1116,7 @@ trait NoBackend;
 </details>
 
 <a id="block"></a>
-## block
+### block
 
 <details><summary><code>mod_vocab::block</code> <small>(module)</small></summary>
 
@@ -4100,7 +4879,7 @@ Unrepresentable
 </details>
 
 <a id="callback-owner"></a>
-## callback_owner
+### callback_owner
 
 <details><summary><code>mod_vocab::callback_owner::CallbackFailure</code> <small>(enum)</small></summary>
 
@@ -4213,7 +4992,7 @@ fn retained_callback_active() -> bool;
 </details>
 
 <a id="chunk-disk"></a>
-## chunk_disk
+### chunk_disk
 
 <details><summary><code>mod_vocab::chunk_disk::ChunkDiskContext</code> <small>(struct)</small></summary>
 
@@ -4396,7 +5175,7 @@ fn set<T: Clone + Send + Sync + 'static>(&mut self, key: &AttachmentKey<T>, valu
 </details>
 
 <a id="client"></a>
-## client
+### client
 
 <details><summary><code>mod_vocab::client</code> <small>(module)</small></summary>
 
@@ -18239,7 +19018,7 @@ shadow: bool
 </details>
 
 <a id="client-identity"></a>
-## client_identity
+### client_identity
 
 <details><summary><code>mod_vocab::client_identity::ClientIdentity</code> <small>(struct)</small></summary>
 
@@ -18292,7 +19071,7 @@ struct ClientIdentityPayload;
 </details>
 
 <a id="command"></a>
-## command
+### command
 
 <details><summary><code>mod_vocab::command</code> <small>(module)</small></summary>
 
@@ -19265,7 +20044,7 @@ fn split_command_registration(registration: CommandRegistration) -> (Command, st
 </details>
 
 <a id="configs"></a>
-## configs
+### configs
 
 <details><summary><code>mod_vocab::configs::ConfigEvent</code> <small>(enum)</small></summary>
 
@@ -19358,7 +20137,7 @@ struct ConfigSpec;
 </details>
 
 <a id="configuration-task"></a>
-## configuration_task
+### configuration_task
 
 <details><summary><code>mod_vocab::configuration_task::ConfigurationConnection</code> <small>(struct)</small></summary>
 
@@ -19491,7 +20270,7 @@ WrongType
 </details>
 
 <a id="content"></a>
-## content
+### content
 
 <details><summary><code>mod_vocab::content</code> <small>(module)</small></summary>
 
@@ -22404,7 +23183,7 @@ struct VoidingResourceHandler;
 </details>
 
 <a id="entity"></a>
-## entity
+### entity
 
 <details><summary><code>mod_vocab::entity</code> <small>(module)</small></summary>
 
@@ -27457,7 +28236,7 @@ fn position(self: &Self) -> Result<[f64; 3], UnspawnedMobError>;
 </details>
 
 <a id="game-event-context"></a>
-## game_event_context
+### game_event_context
 
 <details><summary><code>mod_vocab::game_event_context::GameEventContext</code> <small>(struct)</small></summary>
 
@@ -27470,7 +28249,7 @@ struct GameEventContext;
 </details>
 
 <a id="game-tests"></a>
-## game_tests
+### game_tests
 
 <details><summary><code>mod_vocab::game_tests::GameTestContext</code> <small>(struct)</small></summary>
 
@@ -27563,7 +28342,7 @@ trait GameTests;
 </details>
 
 <a id="generated"></a>
-## generated
+### generated
 
 <details><summary><code>mod_vocab::generated::AddAttributeTooltipsEvent</code> <small>(struct)</small></summary>
 
@@ -43466,7 +44245,7 @@ struct XpRepairRatioEvent<'a>;
 </details>
 
 <a id="generated-host"></a>
-## generated_host
+### generated_host
 
 <details><summary><code>mod_vocab::generated_host::ClientHost</code> <small>(trait)</small></summary>
 
@@ -43589,7 +44368,7 @@ trait ServerHost: Host + crate::host::advancements::AdvancementsServerHost + cra
 </details>
 
 <a id="hook-list"></a>
-## hook_list
+### hook_list
 
 <details><summary><code>mod_vocab::hook_list::HookList</code> <small>(struct)</small></summary>
 
@@ -43612,7 +44391,7 @@ fn get(&self, index: usize) -> Option<T>;
 </details>
 
 <a id="host"></a>
-## host
+### host
 
 <details><summary><code>mod_vocab::host::advancements::AdvancementsServerHost</code> <small>(trait)</small></summary>
 
@@ -45425,7 +46204,7 @@ trait TextHost;
 </details>
 
 <a id="instance-directory"></a>
-## instance_directory
+### instance_directory
 
 <details><summary><code>mod_vocab::instance_directory</code> <small>(module)</small></summary>
 
@@ -45468,7 +46247,7 @@ Windows(Vec<u16>)
 </details>
 
 <a id="item"></a>
-## item
+### item
 
 <details><summary><code>mod_vocab::item</code> <small>(module)</small></summary>
 
@@ -49371,7 +50150,7 @@ ItemBeforeBlock
 </details>
 
 <a id="item-ability"></a>
-## item_ability
+### item_ability
 
 <details><summary><code>mod_vocab::item_ability::ItemAbilityContext</code> <small>(struct)</small></summary>
 
@@ -49384,7 +50163,7 @@ struct ItemAbilityContext<'a>;
 </details>
 
 <a id="java-math"></a>
-## java_math
+### java_math
 
 <details><summary><code>mod_vocab::java_math</code> <small>(module)</small></summary>
 
@@ -49397,7 +50176,7 @@ mod java_math;
 </details>
 
 <a id="load-state"></a>
-## load_state
+### load_state
 
 <details><summary><code>mod_api::load_state::install_dependencies</code> <small>(function)</small></summary>
 
@@ -49440,7 +50219,7 @@ fn with_registration_open(declare: &mut dyn FnMut);
 </details>
 
 <a id="loot-modifiers"></a>
-## loot_modifiers
+### loot_modifiers
 
 <details><summary><code>mod_vocab::loot_modifiers::GlobalLootModifier</code> <small>(trait)</small></summary>
 
@@ -49513,7 +50292,7 @@ struct LootModifierSettings;
 </details>
 
 <a id="loot-types"></a>
-## loot_types
+### loot_types
 
 <details><summary><code>mod_vocab::loot_types::LootTypeContext</code> <small>(trait)</small></summary>
 
@@ -49566,7 +50345,7 @@ trait ModLootFunctionCodec: Send + Sync + 'static;
 </details>
 
 <a id="loot-views"></a>
-## loot_views
+### loot_views
 
 <details><summary><code>mod_vocab::loot_views::LootBlockView</code> <small>(struct)</small></summary>
 
@@ -49739,7 +50518,7 @@ struct LootToolView<'a>;
 </details>
 
 <a id="material"></a>
-## material
+### material
 
 <details><summary><code>mod_vocab::material::Form</code> <small>(enum)</small></summary>
 
@@ -49912,7 +50691,7 @@ NotResourcePath
 </details>
 
 <a id="math-profile"></a>
-## math_profile
+### math_profile
 
 <details><summary><code>mod_vocab::math_profile::MathProfile</code> <small>(enum)</small></summary>
 
@@ -49975,7 +50754,7 @@ StrictMath
 </details>
 
 <a id="mod-events"></a>
-## mod_events
+### mod_events
 
 <details><summary><code>mod_vocab::mod_events::BothSides</code> <small>(enum)</small></summary>
 
@@ -50088,7 +50867,7 @@ enum ServerSide;
 </details>
 
 <a id="mth"></a>
-## mth
+### mth
 
 <details><summary><code>mod_vocab::mth</code> <small>(module)</small></summary>
 
@@ -50101,7 +50880,7 @@ mod mth;
 </details>
 
 <a id="multiblock"></a>
-## multiblock
+### multiblock
 
 <details><summary><code>mod_vocab::multiblock::CellMatcher</code> <small>(enum)</small></summary>
 
@@ -50294,7 +51073,7 @@ trait PatternWorld;
 </details>
 
 <a id="particle-groups"></a>
-## particle_groups
+### particle_groups
 
 <details><summary><code>mod_vocab::particle_groups::ParticleBlend</code> <small>(enum)</small></summary>
 
@@ -50357,7 +51136,7 @@ struct ParticleGroupRegistration;
 </details>
 
 <a id="parts"></a>
-## parts
+### parts
 
 <details><summary><code>mod_vocab::parts::arm_poses::ArmPosesRegistrar</code> <small>(trait)</small></summary>
 
@@ -52710,7 +53489,7 @@ fn register_ticket_controller(&mut self, name: &str, validator: Option<Arc<Loadi
 </details>
 
 <a id="payload"></a>
-## payload
+### payload
 
 <details><summary><code>mod_vocab::payload::bundle::bundled_payloads</code> <small>(function)</small></summary>
 
@@ -53563,7 +54342,7 @@ fn send(&self, host: &mut dyn ClientHost, value: &T) -> Result<PayloadAccepted, 
 </details>
 
 <a id="preset-editor"></a>
-## preset_editor
+### preset_editor
 
 <details><summary><code>mod_vocab::preset_editor::PresetEditor</code> <small>(trait)</small></summary>
 
@@ -53616,7 +54395,7 @@ type PresetEditorFactoryFn = dyn Fn + Send + Sync;
 </details>
 
 <a id="root"></a>
-## root
+### root
 
 <details><summary><code>mod_api</code> <small>(module)</small></summary>
 
@@ -53635,7 +54414,7 @@ mod mod_vocab;
 </details>
 
 <a id="runtime"></a>
-## runtime
+### runtime
 
 <details><summary><code>mod_vocab::runtime</code> <small>(module)</small></summary>
 
@@ -53758,7 +54537,7 @@ Panicked
 </details>
 
 <a id="runtime-environment"></a>
-## runtime_environment
+### runtime_environment
 
 <details><summary><code>mod_vocab::runtime_environment</code> <small>(module)</small></summary>
 
@@ -53811,7 +54590,7 @@ struct RuntimeEnvironment;
 </details>
 
 <a id="section-geometry"></a>
-## section_geometry
+### section_geometry
 
 <details><summary><code>mod_vocab::section_geometry::SectionGeometry</code> <small>(trait)</small></summary>
 
@@ -53874,7 +54653,7 @@ struct SectionQuad;
 </details>
 
 <a id="sprite-source"></a>
-## sprite_source
+### sprite_source
 
 <details><summary><code>mod_vocab::sprite_source::ResourceReader</code> <small>(trait)</small></summary>
 
@@ -53947,7 +54726,7 @@ Texture { sprite: crate::Identifier, texture: crate::Identifier }
 </details>
 
 <a id="state-predicate"></a>
-## state_predicate
+### state_predicate
 
 <details><summary><code>mod_vocab::state_predicate::StatePredicate</code> <small>(struct)</small></summary>
 
@@ -53970,7 +54749,7 @@ fn block(block: BlockKey, constraints: &[StateConstraint]) -> Result<Self, Block
 </details>
 
 <a id="strict-math"></a>
-## strict_math
+### strict_math
 
 <details><summary><code>mod_vocab::strict_math</code> <small>(module)</small></summary>
 
@@ -53983,7 +54762,7 @@ mod strict_math;
 </details>
 
 <a id="tags"></a>
-## tags
+### tags
 
 <details><summary><code>mod_vocab::tags</code> <small>(module)</small></summary>
 
@@ -53996,7 +54775,7 @@ mod tags;
 </details>
 
 <a id="text"></a>
-## text
+### text
 
 <details><summary><code>mod_vocab::text</code> <small>(module)</small></summary>
 
@@ -54449,7 +55228,7 @@ struct TextStyle;
 </details>
 
 <a id="visual-text"></a>
-## visual_text
+### visual_text
 
 <details><summary><code>mod_vocab::visual_text</code> <small>(module)</small></summary>
 
@@ -54482,7 +55261,7 @@ struct VisualTextCharacterRef<'a>;
 </details>
 
 <a id="wire"></a>
-## wire
+### wire
 
 <details><summary><code>mod_vocab::wire</code> <small>(module)</small></summary>
 
@@ -54695,7 +55474,7 @@ fn clear(self: &mut Self);
 </details>
 
 <a id="world"></a>
-## world
+### world
 
 <details><summary><code>mod_vocab::world</code> <small>(module)</small></summary>
 
@@ -61609,6 +62388,10 @@ fn decode(&self, value: &Tag) -> Option<<Self>::Value>;
 
 <details><summary><code>mod_vocab::world::data_maps::DataMap::Entry</code> <small>(assoc_type)</small></summary>
 
+```rust
+type Entry: DataMapEntry;
+```
+
 [source](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/crates/sunrise-mod-vocab/src/world/data_maps.rs#L82)
 
 </details>
@@ -63804,6 +64587,10 @@ trait HolderSetKind: Send + Sync + 'static;
 </details>
 
 <details><summary><code>mod_vocab::world::holder_set_types::HolderSetKind::Config</code> <small>(assoc_type)</small></summary>
+
+```rust
+type Config: Wire + Send + Sync + 'static;
+```
 
 [source](https://github.com/starling-client/starling/blob/8eb271b31629aa7941618596b70ca93fc576fcb5/crates/sunrise-mod-vocab/src/world/holder_set_types.rs#L105)
 

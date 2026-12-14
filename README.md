@@ -1,5 +1,12 @@
 # starling-mods-builder
 
-## Referência da API nativa
+## Mappings de desenvolvimento Sunrise
 
-Consulte [SUNRISE-MOD-API.md](SUNRISE-MOD-API.md) para pesquisar as assinaturas da API usada pelos mods `.smod`, documentadas para o commit Sunrise fixado no workflow.
+Consulte os mappings Sunrise completos, gerados para o mesmo commit fixado da API:
+
+- [Guia Markdown e índice integral](SUNRISE-DEV-MAPPINGS.md)
+- [Texto simples](SUNRISE-DEV-MAPPINGS.txt)
+- [JSON estruturado](SUNRISE-DEV-MAPPINGS.json)
+- [Sunrise Tiny v1 — TSV de símbolos e assinaturas](SUNRISE-DEV-MAPPINGS.tiny)
+
+Para regenerar os exports após atualizar o mapping, execute `python3 scripts/export_sunrise_mappings.py`.
